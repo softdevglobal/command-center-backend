@@ -6,6 +6,7 @@ import { requireSuperAdminOrSetup } from "../middleware/super-admin-or-setup.mid
 import { createSupabaseClient, getSupabaseProjectUrl, getSupabaseServiceRoleKey } from "../db/supabase/supabase.client.js";
 import { findSophieInboxMessage, getSophieMessageContent, listSophieInbox, replyToSophieMessage } from "../services/zoho-mail.service.js";
 import { businessKnowledgeSchema, listBusinessKnowledge, saveBusinessKnowledge } from "../services/ai/sophie-business-knowledge.service.js";
+import { indexKnowledgeEntry } from "../modules/super-rag/ingest.js";
 
 const router = Router();
 const controlSchema = z.object({ state: z.enum(["sophie", "human"]) });
@@ -25,6 +26,20 @@ function actorId(res: import("express").Response): string | null {
   return auth.user.id;
 }
 
+/** The entry is already saved; a failed Super RAG index only adds a warning (docs/sales-agent-steps/03). */
+async function superRagIndexWarning(id: string): Promise<{ indexed?: false; warning?: string }> {
+  let code: string;
+  try {
+    const result = await indexKnowledgeEntry(id);
+    if (result.status !== "failed") return {};
+    code = result.code;
+  } catch {
+    code = "SETTINGS_INVALID";
+  }
+  console.warn("[sophie-mail] Super RAG index failed", { code });
+  return { indexed: false, warning: "Saved, but the AI search index was not updated. Save again to retry." };
+}
+
 router.use(requireSuperAdminOrSetup, (_req, res, next) => {
   if (!actorId(res)) { res.status(403).json({ error: "Sign in as a super admin to access Sophie Mail." }); return; }
   next();
@@ -41,16 +56,20 @@ router.get("/knowledge", async (_req, res) => {
 router.post("/knowledge", async (req, res) => {
   const parsed = businessKnowledgeSchema.safeParse(req.body);
   if (!parsed.success) { res.status(400).json({ error: parsed.error.issues[0]?.message ?? "Invalid business information." }); return; }
-  try { res.status(201).json({ data: await saveBusinessKnowledge(randomUUID(), parsed.data, actorId(res)!) }); }
-  catch { res.status(503).json({ error: "Could not save business information." }); }
+  let saved: Awaited<ReturnType<typeof saveBusinessKnowledge>>;
+  try { saved = await saveBusinessKnowledge(randomUUID(), parsed.data, actorId(res)!); }
+  catch { res.status(503).json({ error: "Could not save business information." }); return; }
+  res.status(201).json({ data: saved, ...(await superRagIndexWarning(saved.id)) });
 });
 
 router.put("/knowledge/:id", async (req, res) => {
   const id = z.string().uuid().safeParse(req.params.id);
   const parsed = businessKnowledgeSchema.safeParse(req.body);
   if (!id.success || !parsed.success) { res.status(400).json({ error: "Invalid business information." }); return; }
-  try { res.json({ data: await saveBusinessKnowledge(id.data, parsed.data, actorId(res)!) }); }
-  catch { res.status(503).json({ error: "Could not save business information." }); }
+  let saved: Awaited<ReturnType<typeof saveBusinessKnowledge>>;
+  try { saved = await saveBusinessKnowledge(id.data, parsed.data, actorId(res)!); }
+  catch { res.status(503).json({ error: "Could not save business information." }); return; }
+  res.json({ data: saved, ...(await superRagIndexWarning(saved.id)) });
 });
 
 router.get("/threads", async (req, res) => {
