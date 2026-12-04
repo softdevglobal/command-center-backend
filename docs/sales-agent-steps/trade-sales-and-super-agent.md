@@ -59,7 +59,14 @@ Apply these in the Supabase SQL editor, in this order. Each one adds new tables 
 4. `scripts/add-super-agent-mailbox-removed.sql`: lets the event inbox accept `mailbox.removed`. Run it after step 3, even on a database where step 3 ran before this change.
 5. `scripts/add-super-agent-knowledge-search.sql`: lets `super_agent_actions` hold the read-only `business.knowledge_search` action. Run it after step 3, even on a database where step 3 ran before this change.
 
-Nothing existing is renamed, dropped or changed (steps 4 and 5 each replace one check constraint with a wider one). Production waits until staging has passed every test below.
+Nothing existing is renamed, dropped or changed (steps 4 and 5 each replace one check constraint with a wider one).
+
+When these tables are set up on the live database for testing (the shared-database choice), every row in them is test data until going live:
+
+- `scripts/clear-sales-and-super-agent-test-data.sql` shows the row counts, then clears the test rows. It keeps the tables, the knowledge index and the settings. Run it once, just before going live.
+- `scripts/remove-sales-and-super-agent.sql` is the rollback: it drops everything the five scripts added (not the `vector` extension). Turn the flags off and stop the workers first.
+
+Production waits until staging has passed every test below.
 
 Firestore: Trade's `firestore.rules` now lists `ai_agent_link_actions` and `ai_agent_link_outbox` as Admin-SDK-only. Deploy rules only through the normal release process. No new Firestore indexes are needed.
 
