@@ -30,7 +30,7 @@ When finished, run the acceptance checks and report the real results.
 
 **Out of scope:** outbound calls and bulk messages. They stay off until whoever owns compliance signs off. Platform chat is a later set of steps.
 
-**Status (4 December 2026):** steps 01–07 and 09–11 are built for Trade only on branch `sale-agent/pawan`, with tests. They have not been reviewed or applied to a database yet. Step 08 covers outbound test calls only; inbound waits for a sales number. Outbound test calls were already built in Trade and the bridge, so the worker can dial them, but only to allowlisted test numbers and only behind their own off-by-default flags. The Super Agent's first slice (a mailbox that needs reconnecting) is built too. Setup, settings and staging tests: [trade-sales-and-super-agent.md](trade-sales-and-super-agent.md). Product event format: [../sales-events.md](../sales-events.md).
+**Status (4 December 2026):** steps 01–07 and 09–11 are built for Trade only on branch `sale-agent/pawan`, with tests. They have not been reviewed or applied to a database yet. Step 08 covers outbound test calls only; inbound waits for a sales number. Outbound test calls were already built in Trade and the bridge, so the worker can dial them, but only to allowlisted test numbers and only behind their own off-by-default flags. The Super Agent's first slice (a mailbox that needs reconnecting, reconnected or removed) is built too, and so are Trade's signed account events (trial, paid, active), the lead sign-up link, linking a lead to a business by hand, and Trade's retry outbox. Setup, settings and staging tests: [trade-sales-and-super-agent.md](trade-sales-and-super-agent.md). Product event format: [../sales-events.md](../sales-events.md).
 
 ## Global rules
 

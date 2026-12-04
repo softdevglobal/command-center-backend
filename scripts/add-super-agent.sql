@@ -77,7 +77,7 @@ declare
 begin
   for item in select * from (values
     ('agent_link_events', 'agent_link_events_product_check', $c$check (product in ('trade'))$c$),
-    ('agent_link_events', 'agent_link_events_type_check', $c$check (type in ('mailbox.disconnected', 'mailbox.reconnected'))$c$),
+    ('agent_link_events', 'agent_link_events_type_check', $c$check (type in ('mailbox.disconnected', 'mailbox.reconnected', 'mailbox.removed'))$c$),
     ('agent_link_events', 'agent_link_events_status_check', $c$check (status in ('pending', 'processing', 'processed', 'ignored', 'failed'))$c$),
     ('agent_link_events', 'agent_link_events_business_check', $c$check (char_length(business_id) between 1 and 128)$c$),
     ('super_agent_incidents', 'super_agent_incidents_kind_check', $c$check (kind in ('mailbox_disconnected'))$c$),

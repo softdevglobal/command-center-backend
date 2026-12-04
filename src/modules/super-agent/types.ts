@@ -1,4 +1,4 @@
-export const LINK_EVENT_TYPES = ["mailbox.disconnected", "mailbox.reconnected"] as const;
+export const LINK_EVENT_TYPES = ["mailbox.disconnected", "mailbox.reconnected", "mailbox.removed"] as const;
 export type LinkEventType = (typeof LINK_EVENT_TYPES)[number];
 
 export type LinkEvent = {

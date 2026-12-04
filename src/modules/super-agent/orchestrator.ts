@@ -92,15 +92,18 @@ export function createSuperAgent(deps: SuperAgentDependencies) {
       }
       return { status: "processed", incidentId: incident.id };
     }
-    // mailbox.reconnected closes the open incident and withdraws anything not yet sent.
+    // mailbox.reconnected resolves the open incident; mailbox.removed (the owner disconnected it on purpose)
+    // closes it. Either way anything not yet sent is withdrawn.
     const incident = await repo.findOpenIncident("trade", event.businessId, "mailbox_disconnected");
     if (!incident) return { status: "ignored", incidentId: null };
-    await repo.updateIncident(incident.id, { status: "resolved", resolvedAt: iso(), updatedAt: iso() });
+    const removed = event.type === "mailbox.removed";
+    await repo.updateIncident(incident.id, { status: removed ? "closed" : "resolved", resolvedAt: iso(), updatedAt: iso() });
+    const note = removed ? "The owner removed the mailbox." : "The owner reconnected the mailbox.";
     for (const action of await repo.listActions({ incidentIds: [incident.id], statuses: OPEN_ACTION_STATUSES, limit: 50 })) {
-      const cancelled = await repo.updateAction(action.id, OPEN_ACTION_STATUSES, { status: "cancelled", decisionNote: "The owner reconnected the mailbox.", updatedAt: iso() });
-      if (cancelled) await audit({ incidentId: incident.id, actionId: action.id, actorType: "system", actorId: "super-agent", event: "action.cancelled", detail: { reason: "RESOLVED" } });
+      const cancelled = await repo.updateAction(action.id, OPEN_ACTION_STATUSES, { status: "cancelled", decisionNote: note, updatedAt: iso() });
+      if (cancelled) await audit({ incidentId: incident.id, actionId: action.id, actorType: "system", actorId: "super-agent", event: "action.cancelled", detail: { reason: removed ? "CLOSED" : "RESOLVED" } });
     }
-    await audit({ incidentId: incident.id, actionId: null, actorType: "product", actorId: `trade:${event.businessId}`, event: "incident.resolved", detail: { eventId: event.eventId } });
+    await audit({ incidentId: incident.id, actionId: null, actorType: "product", actorId: `trade:${event.businessId}`, event: removed ? "incident.closed" : "incident.resolved", detail: { eventId: event.eventId } });
     return { status: "processed", incidentId: incident.id };
   }
 

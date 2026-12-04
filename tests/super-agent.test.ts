@@ -37,7 +37,7 @@ function superAgentFixture(results: SendResult[] = []) {
   };
 }
 
-const report = (type: "mailbox.disconnected" | "mailbox.reconnected", businessId = "biz_test_1", eventId = randomUUID()) => ({
+const report = (type: "mailbox.disconnected" | "mailbox.reconnected" | "mailbox.removed", businessId = "biz_test_1", eventId = randomUUID()) => ({
   eventId, type, product: "trade", businessId, occurredAt: "2026-12-07T00:00:00.000Z",
   detail: { connectionId: "conn_test_1", provider: "google", code: "TOKEN_REVOKED" },
 });
@@ -117,6 +117,20 @@ test("reconnecting before approval withdraws the action, and a reconnect with no
   await fx.agent.receive(report("mailbox.reconnected"));
   await fx.agent.processEvents();
   assert.equal([...fx.state.actions.values()][0]!.status, "cancelled");
+});
+
+test("removing the mailbox on purpose closes the incident and withdraws the unsent action", async () => {
+  const fx = superAgentFixture();
+  await fx.agent.receive(report("mailbox.disconnected"));
+  await fx.agent.processEvents();
+  await fx.agent.receive(report("mailbox.removed"));
+  assert.equal((await fx.agent.processEvents()).processed, 1);
+  const incident = [...fx.state.incidents.values()][0]!;
+  assert.equal(incident.status, "closed");
+  const action = [...fx.state.actions.values()][0]!;
+  assert.deepEqual([action.status, action.decisionNote], ["cancelled", "The owner removed the mailbox."]);
+  assert.ok(fx.state.audit.some(entry => entry.event === "incident.closed"));
+  assert.equal((await fx.agent.sendActions()).claimed, 0);
 });
 
 test("failed sends back off and then go to the exception queue, where a person can retry", async () => {

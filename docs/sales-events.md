@@ -2,7 +2,15 @@
 
 How a BMS Pro product tells Command Center that a sales lead has started a trial, paid or become active. Command Center uses these events to move the lead's stage. **Paid** and **active** are set only by these events: never by a person or by the AI.
 
-Only Trade is connected today.
+Only Trade is connected today. Trade sends:
+
+| Trade moment | Event |
+|---|---|
+| The owner of a business on a free trial activates their account | `trial.started` |
+| Stripe pays the subscription's first invoice (`subscription_create`) | `subscription.paid` |
+| Stripe pays the first renewal (`subscription_cycle`) | `account.active` |
+
+Trade sends events only for a business linked to a lead: by the lead's sign-up link (`/onboard?salesRef=<lead id>`), or by a super admin in the Sales tab. Its event id is `trade:<type>:<hash of business and lead>`, so it is the same on every retry. Code: bmspro-trade-adminpanel `lib/sales/`.
 
 ## Endpoint
 
