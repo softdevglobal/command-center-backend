@@ -29,7 +29,7 @@ test("the worker does nothing while it, outbound calling or the bridge is off, o
   assert.equal(bridge.dials.length, 0);
   assert.equal(fx.state.plans.get(plan.id)!.state, "APPROVED");
   fx.setConfig({ workerEnabled: false });
-  assert.deepEqual(await fx.service.worker.processDueTasks(), { claimed: 0, reminders: 0, cancelled: 0 });
+  assert.deepEqual(await fx.service.worker.processDueTasks(), { claimed: 0, reminders: 0, cancelled: 0, emails: 0 });
 });
 
 test("an approved plan is dialled once, with a token bound to its lead, plan and number", async () => {
@@ -130,4 +130,39 @@ test("due follow-ups become reminders once, crashed claims are retried, and dele
   fx.state.leads.get(gone.id)!.deletedAt = fx.now().toISOString();
   assert.equal((await fx.service.worker.processDueTasks()).cancelled, 1);
   assert.equal(fx.state.tasks.get(orphan.id)!.status, "cancelled");
+});
+
+test("reminder emails are off by default, then go once per due task with no contact details", async () => {
+  const fx = salesFixture();
+  const lead = await fx.createLead({ businessName: "Test Plumbing\r\nBcc: someone@example.test" });
+  await fx.repository.insertTask(task(fx, lead.id));
+  assert.equal((await fx.service.worker.processDueTasks()).emails, 0);
+  assert.equal(fx.mails.length, 0);
+
+  fx.setConfig({ reminderEmails: ["sales-team@example.test"] });
+  const due = await fx.repository.insertTask(task(fx, lead.id, { type: "demo" }));
+  const [first, second] = await Promise.all([fx.service.worker.processDueTasks(), fx.service.worker.processDueTasks()]);
+  assert.equal(first.emails + second.emails, 1);
+  assert.equal(fx.mails.length, 1);
+  const mail = fx.mails[0]!;
+  assert.deepEqual(mail.to, ["sales-team@example.test"]);
+  assert.equal(mail.subject, "Sales follow-up due: Test Plumbing Bcc: someone@example.test");
+  assert.match(mail.text, /Demo for Test Plumbing/);
+  assert.match(mail.text, /Australia\/Sydney/);
+  assert.match(mail.html, /https:\/\/trade\.example\.test\/dashboard\/sales/);
+  for (const part of [mail.subject, mail.text, mail.html]) {
+    assert.doesNotMatch(part, /Test Contact|contact@example\.test|\+?61412345678|Call back/);
+  }
+  const sent = fx.state.audit.find(item => item.action === "task.reminder_email")!;
+  assert.deepEqual(sent.detail, { taskId: due.id, status: "accepted", code: null });
+
+  // A failed send is recorded and the task still shows as due; it is not sent again.
+  const failing = await fx.repository.insertTask(task(fx, lead.id));
+  fx.mailer.next.push({ status: "failed", code: "EMAIL_HTTP_500" });
+  const result = await fx.service.worker.processDueTasks();
+  assert.deepEqual([result.reminders, result.emails], [1, 0]);
+  assert.equal(fx.state.tasks.get(failing.id)!.status, "due");
+  assert.deepEqual(fx.state.audit.filter(item => item.action === "task.reminder_email").map(item => item.detail.status), ["accepted", "failed"]);
+  assert.equal((await fx.service.worker.processDueTasks()).claimed, 0);
+  assert.equal(fx.mails.length, 2);
 });

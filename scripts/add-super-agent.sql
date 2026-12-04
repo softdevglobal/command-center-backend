@@ -82,7 +82,7 @@ begin
     ('agent_link_events', 'agent_link_events_business_check', $c$check (char_length(business_id) between 1 and 128)$c$),
     ('super_agent_incidents', 'super_agent_incidents_kind_check', $c$check (kind in ('mailbox_disconnected'))$c$),
     ('super_agent_incidents', 'super_agent_incidents_status_check', $c$check (status in ('open', 'resolved', 'closed'))$c$),
-    ('super_agent_actions', 'super_agent_actions_type_check', $c$check (type in ('owner.notify_mailbox_reconnect'))$c$),
+    ('super_agent_actions', 'super_agent_actions_type_check', $c$check (type in ('owner.notify_mailbox_reconnect', 'business.knowledge_search'))$c$),
     ('super_agent_actions', 'super_agent_actions_policy_check', $c$check (policy_result in ('allow', 'needs_approval', 'blocked'))$c$),
     ('super_agent_actions', 'super_agent_actions_status_check', $c$check (status in ('awaiting_approval', 'approved', 'rejected', 'blocked', 'sending', 'done', 'exception', 'cancelled'))$c$),
     ('super_agent_audit_log', 'super_agent_audit_log_actor_check', $c$check (actor_type in ('system', 'human', 'product'))$c$)

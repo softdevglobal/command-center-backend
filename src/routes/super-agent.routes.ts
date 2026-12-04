@@ -35,6 +35,7 @@ export function createSuperAgentRouter(options: { superAgent?: SuperAgent; authe
   const id = (req: Request) => String(req.params.id ?? "");
   router.get("/incidents", handle((sa, req) => sa.overview({ ...(req.query.status === "open" || req.query.status === "resolved" || req.query.status === "closed" ? { status: req.query.status } : {}) })));
   router.get("/incidents/:id", handle((sa, req) => sa.incidentDetail(id(req))));
+  router.post("/incidents/:id/knowledge-search", handle((sa, req, actor) => sa.searchKnowledge(id(req), req.body, actor)));
   router.post("/actions/:id/approve", handle((sa, req, actor) => sa.approve(id(req), req.body, actor)));
   router.post("/actions/:id/reject", handle((sa, req, actor) => sa.reject(id(req), req.body, actor)));
   router.post("/actions/:id/retry", handle((sa, req, actor) => sa.retry(id(req), actor)));

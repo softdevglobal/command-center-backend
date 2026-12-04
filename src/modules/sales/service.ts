@@ -5,6 +5,7 @@ import type { SalesBridgeClient } from "./bridge-client.js";
 import type { SalesConfig } from "./config.js";
 import { notConfigured, notFound, SalesError, salesPaused, versionConflict } from "./errors.js";
 import { isAustralianDiallable, normalizePhone, phoneHash } from "./phone.js";
+import { reminderMail, type ReminderMailer } from "./reminder-mail.js";
 import type { SalesRepository } from "./repository.js";
 import { createScopeToken, type CallScope } from "./scope-token.js";
 import { decideStageMove, isSalesStage, PRODUCT_EVENT_STAGE, SALES_STAGES, type ProductEventType, type SalesStage } from "./stages.js";
@@ -19,6 +20,8 @@ export type SalesDependencies = {
   now?: () => Date;
   newId?: () => string;
   searchKnowledge?: (query: string) => Promise<SuperKnowledgeResult>;
+  /** Sends follow-up reminder emails when AI_SALES_REMINDER_EMAIL_ENABLED is on. None in tests unless given. */
+  reminderMailer?: ReminderMailer;
 };
 
 // ---------------------------------------------------------------------------------------------------------
@@ -102,6 +105,9 @@ const productEventSchema = z.object({
   leadRef: hex64.optional(),
   occurredAt: z.string().datetime({ offset: true }),
 }).strict();
+
+const eventIdSchema = productEventSchema.shape.eventId;
+const dismissSchema = z.object({ reason: z.string().trim().max(200).default("") }).strict();
 
 // ---------------------------------------------------------------------------------------------------------
 // What the Trade Sales tab receives. Field names match bmspro-trade-adminpanel components/trade-sales-board.tsx.
@@ -435,6 +441,29 @@ export function createSalesService(deps: SalesDependencies) {
       await audit(tenantId, updated.leadId, actor, "task.done", { taskId });
       return { done: true };
     },
+
+    /** Product events that reached Command Center without a lead it knows. A person links or dismisses each. */
+    async unmatchedEvents() {
+      tenant();
+      const events = await repo.listInboxEvents({ statuses: ["unmatched"], limit: 100 });
+      return {
+        events: events.map(event => ({
+          eventId: event.eventId, type: event.type, businessRef: event.businessRef, leadRef: event.leadRef,
+          occurredAt: event.occurredAt, receivedAt: event.receivedAt,
+        })),
+      };
+    },
+
+    /** Marks an unmatched event as handled without linking it (a test account, or not a sales lead). */
+    async dismissEvent(eventId: string, raw: unknown, actor: Actor) {
+      const tenantId = tenant();
+      const input = parse(dismissSchema, raw ?? {});
+      if (!eventIdSchema.safeParse(eventId).success) throw notFound("Unmatched event");
+      const dismissed = await repo.updateInboxEvent(eventId, { status: "ignored", leadId: null, processedAt: iso() }, ["unmatched"]);
+      if (!dismissed) throw notFound("Unmatched event");
+      await audit(tenantId, null, actor, "product_event.dismissed", { eventId, reason: input.reason || null });
+      return { dismissed: true };
+    },
   };
 
   // -------------------------------------------------------------------------------------------------------
@@ -600,11 +629,32 @@ export function createSalesService(deps: SalesDependencies) {
   // -------------------------------------------------------------------------------------------------------
   // Worker (step 09): follow-up reminders and approved test calls.
 
+  /**
+   * Emails the Sales team once, when the task turns due (the status change above happens once per task).
+   * Holds the business name and the due time only. A failed send is recorded and never stops the worker.
+   */
+  async function emailReminder(config: SalesConfig, task: TaskRecord, lead: LeadRecord): Promise<boolean> {
+    if (!config.reminderEmails.length || !deps.reminderMailer) return false;
+    let delivery: Awaited<ReturnType<ReminderMailer>>;
+    try {
+      delivery = await deps.reminderMailer(reminderMail({
+        to: config.reminderEmails, businessName: lead.businessName, taskType: task.type, dueAt: task.dueAt,
+        timezone: lead.timezone, salesUrl: config.tradeSalesUrl,
+      }));
+    } catch {
+      delivery = { status: "failed", code: "EMAIL_ERROR" };
+    }
+    await audit(task.tenantId, task.leadId, { type: "system", id: "sales-worker" }, "task.reminder_email", {
+      taskId: task.id, status: delivery.status, code: delivery.code ?? null,
+    });
+    return delivery.status === "accepted";
+  }
+
   const worker = {
     /** Due follow-ups become reminders in the Trade Sales tab. Never calls or messages a lead. */
-    async processDueTasks(): Promise<{ claimed: number; reminders: number; cancelled: number }> {
+    async processDueTasks(): Promise<{ claimed: number; reminders: number; cancelled: number; emails: number }> {
       const config = deps.config();
-      const counts = { claimed: 0, reminders: 0, cancelled: 0 };
+      const counts = { claimed: 0, reminders: 0, cancelled: 0, emails: 0 };
       if (!config.workerEnabled || !config.tenantId) return counts;
       const tasks = await repo.claimDueTasks(10, 120);
       counts.claimed = tasks.length;
@@ -619,6 +669,7 @@ export function createSalesService(deps: SalesDependencies) {
         if (reminded) {
           counts.reminders++;
           await audit(task.tenantId, task.leadId, { type: "system", id: "sales-worker" }, "task.reminder", { taskId: task.id, type: task.type });
+          if (await emailReminder(config, task, lead)) counts.emails++;
         }
       }
       return counts;
@@ -718,7 +769,25 @@ export function createSalesService(deps: SalesDependencies) {
     const status = moved.moved ? "processed" : "ignored";
     await repo.updateInboxEvent(event.eventId, { status, leadId: lead.id, processedAt: iso() });
     await audit(tenantId, lead.id, { type: "product_event", id: `trade:${event.eventId}` }, "product_event", { type: event.type, applied: moved.moved });
+    await settleEarlierUnmatched(tenantId, event.businessRef, lead.id, event.eventId);
     return { status };
+  }
+
+  /**
+   * Once a business is linked, Trade sends its events again with the lead. The earlier copies that arrived
+   * without a lead are then settled, so the unmatched list only shows what still needs a person.
+   */
+  async function settleEarlierUnmatched(tenantId: string, businessRef: string, leadId: string, byEventId: string) {
+    try {
+      const earlier = await repo.listInboxEvents({ statuses: ["unmatched"], businessRef, limit: 50 });
+      for (const item of earlier) {
+        if (item.eventId === byEventId) continue;
+        const settled = await repo.updateInboxEvent(item.eventId, { status: "ignored", leadId, processedAt: iso() }, ["unmatched"]);
+        if (settled) await audit(tenantId, leadId, { type: "system", id: "sales-events" }, "product_event.superseded", { eventId: item.eventId, by: byEventId });
+      }
+    } catch {
+      console.warn("[sales] Could not settle earlier unmatched events");
+    }
   }
 
   return { admin, runTool, worker, handleProductEvent, isSalesStage };

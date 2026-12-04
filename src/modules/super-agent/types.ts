@@ -29,7 +29,7 @@ export type Incident = {
   resolvedAt: string | null;
 };
 
-export type ActionType = "owner.notify_mailbox_reconnect";
+export type ActionType = "owner.notify_mailbox_reconnect" | "business.knowledge_search";
 export type PolicyResult = "allow" | "needs_approval" | "blocked";
 export type ActionStatus = "awaiting_approval" | "approved" | "rejected" | "blocked" | "sending" | "done" | "exception" | "cancelled";
 
@@ -39,7 +39,8 @@ export type SuperAgentAction = {
   product: "trade";
   businessId: string;
   type: ActionType;
-  payload: { connectionId?: string };
+  /** connectionId for a mailbox task; question for a knowledge search (typed by a super admin). */
+  payload: { connectionId?: string; question?: string };
   policyResult: PolicyResult;
   status: ActionStatus;
   decidedBy: string | null;

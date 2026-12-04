@@ -58,6 +58,8 @@ export function createTradeSalesRouter(options: { service?: SalesService; author
   router.post("/settings/pause", handle(200, (sales, req, actor) => sales.admin.setPaused(req.body, actor)));
   router.get("/tasks", handle(200, sales => sales.admin.dueTasks()));
   router.post("/tasks/:taskId/done", handle(200, (sales, req, actor) => sales.admin.completeTask(param(req, "taskId"), actor)));
+  router.get("/events/unmatched", handle(200, sales => sales.admin.unmatchedEvents()));
+  router.post("/events/:eventId/dismiss", handle(200, (sales, req, actor) => sales.admin.dismissEvent(param(req, "eventId"), req.body ?? {}, actor)));
 
   router.use((error: unknown, req: Request, res: Response, _next: (error?: unknown) => void) => {
     if (error instanceof SalesError) { res.status(error.status).json({ error: error.message, code: error.code }); return; }

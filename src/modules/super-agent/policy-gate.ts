@@ -7,6 +7,8 @@ import type { ActionType, PolicyResult } from "./types.js";
 const POLICY: Readonly<Record<ActionType, PolicyResult>> = {
   // Contacts a business owner, so a super admin approves it first.
   "owner.notify_mailbox_reconnect": "needs_approval",
+  // Read only: published passages of one business, asked by a super admin about an open incident.
+  "business.knowledge_search": "allow",
 };
 
 export function policyFor(type: string): PolicyResult {

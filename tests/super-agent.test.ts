@@ -3,9 +3,9 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 import express, { type RequestHandler } from "express";
 import { linkSignature, signLinkRequest, verifyLinkRequest } from "../src/modules/agent-link/signing.js";
-import { createTradeTaskSender, type LinkTask, type SendResult, type TaskSender } from "../src/modules/agent-link/task-sender.js";
+import { createTradeTaskSender, returnedPassages, type LinkTask, type SendResult, type TaskSender } from "../src/modules/agent-link/task-sender.js";
 import type { SuperAgentConfig } from "../src/modules/super-agent/config.js";
-import { createSuperAgent } from "../src/modules/super-agent/orchestrator.js";
+import { createSuperAgent, MAX_KNOWLEDGE_SEARCHES_PER_INCIDENT } from "../src/modules/super-agent/orchestrator.js";
 import { maySend, policyFor } from "../src/modules/super-agent/policy-gate.js";
 import { createAgentLinkRouter } from "../src/routes/agent-link.routes.js";
 import { createSuperAgentRouter } from "../src/routes/super-agent.routes.js";
@@ -248,6 +248,112 @@ test("only a signed-in super admin can review the Super Agent; the setup secret 
     const detail = await call("GET", `/incidents/${overview.body.incidents[0].id}`, "admin");
     assert.ok(detail.body.audit.some((entry: { event: string; actorId: string }) => entry.event === "action.approved" && entry.actorId === ADMIN));
     assert.equal((await call("GET", "/incidents/not-an-id", "admin")).status, 404);
+    const incidentId = overview.body.incidents[0].id;
+    assert.equal((await call("POST", `/incidents/${incidentId}/knowledge-search`, "setup", { question: "How do I reconnect?" })).status, 403);
+    assert.equal((await call("POST", `/incidents/${incidentId}/knowledge-search`, "staff", { question: "How do I reconnect?" })).status, 403);
+    assert.equal((await call("POST", `/incidents/${incidentId}/knowledge-search`, "admin", { question: "?" })).status, 400);
+    const searched = await call("POST", `/incidents/${incidentId}/knowledge-search`, "admin", { question: "How do I reconnect?" });
+    assert.equal(searched.status, 200);
+    assert.equal(searched.body.status, "NO_MATCH");
     assert.equal((await call("POST", "/settings/pause", "admin", { paused: true })).body.paused, true);
   } finally { await server.close(); }
+});
+
+async function openIncident(fx: ReturnType<typeof superAgentFixture>) {
+  await fx.agent.receive(report("mailbox.disconnected"));
+  await fx.agent.processEvents();
+  return [...fx.state.incidents.values()][0]!;
+}
+
+const found = (titles: string[]): SendResult => ({ outcome: "done", code: "FOUND", passages: titles.map(title => ({ title, text: `Published text for ${title}.` })) });
+
+test("a super admin can search one business's published knowledge for an open incident, sent at once and recorded", async () => {
+  const fx = superAgentFixture([found(["Reconnecting email", "Mailbox FAQ"])]);
+  const incident = await openIncident(fx);
+  const answer = await fx.agent.searchKnowledge(incident.id, { question: "  How does the owner reconnect Gmail?  " }, ADMIN);
+  assert.deepEqual(answer, { status: "FOUND", passages: [
+    { title: "Reconnecting email", text: "Published text for Reconnecting email." }, { title: "Mailbox FAQ", text: "Published text for Mailbox FAQ." },
+  ] });
+  const task = fx.link.sent[0]!;
+  assert.deepEqual([task.type, task.businessId, task.incidentId, task.payload], ["business.knowledge_search", incident.businessId, incident.id, { question: "How does the owner reconnect Gmail?" }]);
+  const action = [...fx.state.actions.values()].find(item => item.type === "business.knowledge_search")!;
+  assert.deepEqual([action.status, action.policyResult, action.decidedBy, action.leaseUntil], ["done", "allow", ADMIN, null]);
+  // Command Center keeps the count and titles, not the passage text.
+  assert.deepEqual(action.result, { code: "FOUND", passages: 2, titles: "Reconnecting email | Mailbox FAQ" });
+  const logged = fx.state.audit.find(entry => entry.event === "knowledge.searched")!;
+  assert.deepEqual([logged.actorType, logged.actorId, logged.detail], ["human", ADMIN, { passages: 2, titles: "Reconnecting email | Mailbox FAQ" }]);
+  assert.doesNotMatch(JSON.stringify([...fx.state.actions.values(), ...fx.state.audit]), /Published text/);
+  // The worker never sends it again.
+  assert.equal((await fx.agent.sendActions()).claimed, 0);
+  assert.equal(fx.link.sent.length, 1);
+
+  assert.deepEqual(await fx.agent.searchKnowledge(incident.id, { question: "Anything about pricing?" }, ADMIN), { status: "NO_MATCH", passages: [] });
+});
+
+test("knowledge search checks the question, the incident, pause and a limit, and a failed send is not retried", async () => {
+  const fx = superAgentFixture();
+  const incident = await openIncident(fx);
+  const code = (promise: Promise<unknown>, expected: string) => assert.rejects(promise, (error: unknown) => (error as { code?: string }).code === expected);
+  await code(fx.agent.searchKnowledge(incident.id, { question: "hi" }, ADMIN), "INVALID_INPUT");
+  await code(fx.agent.searchKnowledge(incident.id, { question: "x".repeat(301) }, ADMIN), "INVALID_INPUT");
+  await code(fx.agent.searchKnowledge(incident.id, { question: "How to reconnect?", businessId: "another" }, ADMIN), "INVALID_INPUT");
+  await code(fx.agent.searchKnowledge("not-an-id", { question: "How to reconnect?" }, ADMIN), "NOT_FOUND");
+  await code(fx.agent.searchKnowledge(randomUUID(), { question: "How to reconnect?" }, ADMIN), "NOT_FOUND");
+  await fx.agent.setPaused({ paused: true }, ADMIN);
+  await code(fx.agent.searchKnowledge(incident.id, { question: "How to reconnect?" }, ADMIN), "PAUSED");
+  await fx.agent.setPaused({ paused: false }, ADMIN);
+  assert.equal(fx.link.sent.filter(task => task.type === "business.knowledge_search").length, 0);
+
+  fx.link.results.push({ outcome: "retry", code: "PRODUCT_UNREACHABLE" });
+  await code(fx.agent.searchKnowledge(incident.id, { question: "How to reconnect?" }, ADMIN), "SEARCH_UNAVAILABLE");
+  const failed = [...fx.state.actions.values()].find(item => item.type === "business.knowledge_search")!;
+  assert.deepEqual([failed.status, failed.lastErrorCode], ["cancelled", "PRODUCT_UNREACHABLE"]);
+  assert.ok(fx.state.audit.some(entry => entry.event === "knowledge.search_failed" && entry.detail.code === "PRODUCT_UNREACHABLE"));
+  fx.advance(60 * 60_000);
+  assert.equal((await fx.agent.sendActions()).claimed, 0);
+
+  for (let count = 1; count < MAX_KNOWLEDGE_SEARCHES_PER_INCIDENT; count++) await fx.agent.searchKnowledge(incident.id, { question: `Question number ${count}` }, ADMIN);
+  await code(fx.agent.searchKnowledge(incident.id, { question: "One too many" }, ADMIN), "TOO_MANY_SEARCHES");
+
+  await fx.agent.receive(report("mailbox.reconnected"));
+  await fx.agent.processEvents();
+  await code(fx.agent.searchKnowledge(incident.id, { question: "How to reconnect?" }, ADMIN), "INCIDENT_NOT_OPEN");
+
+  const other = superAgentFixture();
+  const open = await openIncident(other);
+  await code(createSuperAgent({ repository: other.repository, sender: null, now: other.now }).searchKnowledge(open.id, { question: "How to reconnect?" }, ADMIN), "LINK_NOT_CONFIGURED");
+});
+
+test("a search cut off part way is cancelled by the worker, never sent again", async () => {
+  const fx = superAgentFixture();
+  const incident = await openIncident(fx);
+  const throwing = createSuperAgent({ repository: fx.repository, sender: { async send() { throw new Error("socket closed"); } }, now: fx.now });
+  await assert.rejects(throwing.searchKnowledge(incident.id, { question: "How to reconnect?" }, ADMIN), (error: unknown) => (error as { code?: string }).code === "SEARCH_UNAVAILABLE");
+  // A process that stopped after saving the search leaves it as sending with a lease.
+  const stuck = await fx.repository.insertAction({
+    id: randomUUID(), incidentId: incident.id, product: "trade", businessId: incident.businessId, type: "business.knowledge_search",
+    payload: { question: "How to reconnect?" }, policyResult: "allow", status: "sending", decidedBy: ADMIN, decidedAt: fx.now().toISOString(),
+    decisionNote: "", attempts: 1, leaseUntil: new Date(fx.now().getTime() + 10 * 60_000).toISOString(), nextAttemptAt: null, lastErrorCode: null,
+    result: null, createdAt: fx.now().toISOString(), updatedAt: fx.now().toISOString(),
+  });
+  fx.advance(11 * 60_000);
+  await fx.agent.sendActions();
+  assert.equal(fx.link.sent.filter(task => task.type === "business.knowledge_search").length, 0);
+  assert.deepEqual([fx.state.actions.get(stuck.id)!.status, fx.state.actions.get(stuck.id)!.lastErrorCode], ["cancelled", "SEARCH_INTERRUPTED"]);
+});
+
+test("passages from Trade are capped, and anything that is not a title and text is dropped", async () => {
+  assert.equal(returnedPassages(undefined), undefined);
+  assert.equal(returnedPassages("text"), undefined);
+  const many = Array.from({ length: 8 }, (_, index) => ({ title: `T${index}`, text: "x" }));
+  assert.equal(returnedPassages(many)!.length, 5);
+  assert.deepEqual(returnedPassages([{ title: "A", text: 1 }, null, { title: "B".repeat(300), text: "C".repeat(3000), extra: "dropped" }]),
+    [{ title: "B".repeat(200), text: "C".repeat(2000) }]);
+
+  const sender = createTradeTaskSender({
+    baseUrl: "https://trade.example.test", secret: "trade-tasks-secret-for-tests-only-0123456",
+    fetcher: (async () => new Response(JSON.stringify({ status: "done", code: "FOUND", passages: [{ title: "Guide", text: "Body" }] }), { status: 200 })) as unknown as typeof fetch,
+  });
+  const task: LinkTask = { actionId: randomUUID(), type: "business.knowledge_search", product: "trade", businessId: "biz_test_1", incidentId: randomUUID(), payload: { question: "How?" }, issuedAt: new Date().toISOString() };
+  assert.deepEqual(await sender.send(task), { outcome: "done", code: "done", passages: [{ title: "Guide", text: "Body" }] });
 });

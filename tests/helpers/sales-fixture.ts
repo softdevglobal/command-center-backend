@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { Express } from "express";
 import type { DialRequest, DialResult, SalesBridgeClient } from "../../src/modules/sales/bridge-client.js";
 import type { SalesConfig } from "../../src/modules/sales/config.js";
+import type { ReminderDelivery, ReminderMail } from "../../src/modules/sales/reminder-mail.js";
 import { createSalesService } from "../../src/modules/sales/service.js";
 import type { Actor } from "../../src/modules/sales/types.js";
 import { createMemorySalesRepository } from "./memory-sales-repository.js";
@@ -19,6 +20,7 @@ export function testConfig(overrides: Partial<SalesConfig> = {}): SalesConfig {
     testNumbers: new Set([TEST_PHONE]), blockedDates: new Set(),
     scopeSecret: "scope-secret-for-tests-only-0123456789abcdef", controlSecret: "control-secret-for-tests-only-0123456789ab",
     bridgeUrl: "https://bridge.example.test", eventsEnabled: true, eventsSecret: "events-secret-for-tests-only-0123456789abc",
+    reminderEmails: [], tradeSalesUrl: "https://trade.example.test/dashboard/sales",
     ...overrides,
   };
 }
@@ -28,12 +30,15 @@ export function salesFixture(overrides: Partial<SalesConfig> = {}, start = MONDA
   let config = testConfig(overrides);
   const memory = createMemorySalesRepository(() => clock);
   const searches: string[] = [];
+  const mails: ReminderMail[] = [];
+  const mailer: { next: ReminderDelivery[] } = { next: [] };
   const service = createSalesService({
     repository: memory.repository, config: () => config, now: () => clock, newId: randomUUID,
     searchKnowledge: async query => { searches.push(query); return { status: "FOUND", passages: [{ title: "Trade plans", text: "Approved plan text." }], message: "Use only these." }; },
+    reminderMailer: async mail => { mails.push(mail); return mailer.next.shift() ?? { status: "accepted" }; },
   });
   return {
-    ...memory, service, searches,
+    ...memory, service, searches, mails, mailer,
     now: () => clock,
     config: () => config,
     setClock(value: string | Date) { clock = new Date(value); },

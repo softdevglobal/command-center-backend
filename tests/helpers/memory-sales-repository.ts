@@ -116,7 +116,19 @@ export function createMemorySalesRepository(clock: () => Date = () => new Date()
     },
 
     async insertInboxEvent(event) { if (inbox.has(event.eventId)) return false; inbox.set(event.eventId, copy(event)); return true; },
-    async updateInboxEvent(eventId, patch) { const event = inbox.get(eventId); if (event) Object.assign(event, patch); },
+    async updateInboxEvent(eventId, patch, onlyFrom) {
+      const event = inbox.get(eventId);
+      if (!event || (onlyFrom && !onlyFrom.includes(event.status))) return false;
+      Object.assign(event, patch);
+      return true;
+    },
+    async getInboxEvent(eventId) { const event = inbox.get(eventId); return event ? copy(event) : null; },
+    async listInboxEvents(query) {
+      return copy([...inbox.values()]
+        .filter(event => query.statuses.includes(event.status) && (query.businessRef === undefined || event.businessRef === query.businessRef))
+        .sort((a, b) => b.receivedAt.localeCompare(a.receivedAt))
+        .slice(0, query.limit));
+    },
 
     async insertAudit(entry) { audit.push({ ...copy(entry), id: String(++auditId) }); },
     async timeline(tenantId, leadId) {

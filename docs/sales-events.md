@@ -69,6 +69,15 @@ A lead only moves **forward**, in this order: screen, qualify, demo, trial, paid
 
 Command Center never matches an event to a lead by business name, phone number or email. With no `leadRef`, or a `leadRef` that matches no lead, the event is stored as `unmatched` for a person to link.
 
+### Unmatched events
+
+A Trade super admin sees unmatched events in Trade's Sales tab (**Trade account events**), through the Sales API:
+
+- `GET /api/sales/trade/events/unmatched`: the newest 100, with event id, type, business ref, lead ref and times.
+- `POST /api/sales/trade/events/:eventId/dismiss` with `{ "reason": "..." }` (optional, up to 200 characters): marks one unmatched event `ignored`, audited as `product_event.dismissed`. Any other status returns `404`.
+
+To link instead, the person links the business to a lead in Trade, and Trade sends the business's events again with that `leadRef`. When an event for a business reaches a lead, Command Center marks the earlier unmatched events for the same `businessRef` as `ignored` with that lead (audited as `product_event.superseded`). They never move a stage themselves.
+
 ## Responses
 
 | Status | Body | Meaning |

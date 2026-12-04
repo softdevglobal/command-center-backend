@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import type { TaskSender } from "../agent-link/task-sender.js";
+import type { ReturnedPassage, SendResult, TaskSender } from "../agent-link/task-sender.js";
 import { mayApprove, maySend, policyFor } from "./policy-gate.js";
 import type { SuperAgentRepository } from "./repository.js";
 import { proposeActions } from "./rules.js";
@@ -39,6 +39,9 @@ export type SuperAgentDependencies = {
 };
 
 const decisionSchema = z.object({ note: z.string().trim().max(500).default("") }).strict();
+const knowledgeQuestionSchema = z.object({ question: z.string().trim().min(3).max(300) }).strict();
+/** Knowledge searches allowed per incident, so a stuck case cannot become a bulk export of a business's knowledge. */
+export const MAX_KNOWLEDGE_SEARCHES_PER_INCIDENT = 20;
 const OPEN_ACTION_STATUSES: readonly ActionStatus[] = ["awaiting_approval", "approved"];
 
 export function createSuperAgent(deps: SuperAgentDependencies) {
@@ -158,6 +161,11 @@ export function createSuperAgent(deps: SuperAgentDependencies) {
     const actions = await repo.claimActions(10, 120);
     counts.claimed = actions.length;
     for (const action of actions) {
+      if (action.type === "business.knowledge_search") {
+        // A search answers the person who asked, in their request. One left here was cut off: never re-send it.
+        await repo.updateAction(action.id, ["sending"], { status: "cancelled", leaseUntil: null, lastErrorCode: "SEARCH_INTERRUPTED", updatedAt: iso() });
+        continue;
+      }
       const incident = await repo.getIncident(action.incidentId);
       if (!incident || incident.status !== "open") {
         await repo.updateAction(action.id, ["sending"], { status: "cancelled", leaseUntil: null, decisionNote: "The incident was already closed.", updatedAt: iso() });
@@ -186,6 +194,56 @@ export function createSuperAgent(deps: SuperAgentDependencies) {
       await audit({ incidentId: action.incidentId, actionId: action.id, actorType: "system", actorId: "agent-link", event: `action.send_${result.outcome}`, detail: { code: result.code } });
     }
     return counts;
+  }
+
+  /**
+   * A super admin asks one business's published knowledge a question, about an open incident (architecture
+   * notes §7). Read only and allowed by the policy gate, so it is sent at once and the answer comes back in
+   * the same request. Command Center keeps the question, the passage count and titles; the passage text is
+   * returned to the person only and never copied into Super RAG.
+   */
+  async function searchKnowledge(incidentId: string, raw: unknown, actorId: string): Promise<{ status: "FOUND" | "NO_MATCH"; passages: ReturnedPassage[] }> {
+    const input = knowledgeQuestionSchema.safeParse(raw ?? {});
+    if (!input.success) throw new SuperAgentError(400, "INVALID_INPUT", "Ask a question of 3 to 300 characters.");
+    if (!z.string().uuid().safeParse(incidentId).success) throw new SuperAgentError(404, "NOT_FOUND", "Incident not found.");
+    const incident = await repo.getIncident(incidentId);
+    if (!incident) throw new SuperAgentError(404, "NOT_FOUND", "Incident not found.");
+    if (incident.status !== "open") throw new SuperAgentError(409, "INCIDENT_NOT_OPEN", "Knowledge can be searched for an open incident only.");
+    if (!deps.sender) throw new SuperAgentError(503, "LINK_NOT_CONFIGURED", "The link to the product is not configured.");
+    if ((await repo.getSettings()).paused) throw new SuperAgentError(409, "PAUSED", "The Super Agent is paused. Resume it to search.");
+    const type = "business.knowledge_search" as const;
+    const policyResult = policyFor(type);
+    if (policyResult !== "allow" || !maySend(type, policyResult)) throw new SuperAgentError(403, "POLICY_BLOCKED", "The policy gate does not allow knowledge searches.");
+    const earlier = await repo.listActions({ incidentIds: [incident.id], limit: 100 });
+    if (earlier.filter(action => action.type === type).length >= MAX_KNOWLEDGE_SEARCHES_PER_INCIDENT) {
+      throw new SuperAgentError(429, "TOO_MANY_SEARCHES", "This incident has reached its limit of knowledge searches.");
+    }
+    // Saved as sending with a long lease first, so the worker does not send it a second time.
+    const action = await repo.insertAction({
+      id: newId(), incidentId: incident.id, product: "trade", businessId: incident.businessId, type, payload: { question: input.data.question },
+      policyResult, status: "sending", decidedBy: actorId, decidedAt: iso(), decisionNote: "", attempts: 1,
+      leaseUntil: new Date(now().getTime() + 10 * 60_000).toISOString(), nextAttemptAt: null, lastErrorCode: null, result: null, createdAt: iso(), updatedAt: iso(),
+    });
+    let result: SendResult;
+    try {
+      result = await deps.sender.send({
+        actionId: action.id, type, product: "trade", businessId: incident.businessId, incidentId: incident.id,
+        payload: { question: input.data.question }, issuedAt: iso(),
+      });
+    } catch {
+      result = { outcome: "retry", code: "PRODUCT_UNREACHABLE" };
+    }
+    if (result.outcome !== "done") {
+      await repo.updateAction(action.id, ["sending"], { status: "cancelled", leaseUntil: null, lastErrorCode: result.code, decisionNote: "The product could not search now.", updatedAt: iso() });
+      await audit({ incidentId: incident.id, actionId: action.id, actorType: "human", actorId, event: "knowledge.search_failed", detail: { code: result.code } });
+      throw new SuperAgentError(503, "SEARCH_UNAVAILABLE", "Trade could not search this business's knowledge right now. Try again later.");
+    }
+    const passages = result.passages ?? [];
+    const status = passages.length ? "FOUND" : "NO_MATCH";
+    const titles = passages.map(passage => passage.title).join(" | ").slice(0, 300);
+    await repo.updateAction(action.id, ["sending"], { status: "done", leaseUntil: null, result: { code: status, passages: passages.length, titles }, updatedAt: iso() });
+    await audit({ incidentId: incident.id, actionId: action.id, actorType: "human", actorId, event: "knowledge.searched", detail: { passages: passages.length, titles } });
+    return { status, passages };
   }
 
   async function overview(query: { status?: Incident["status"] }) {
@@ -217,7 +275,7 @@ export function createSuperAgent(deps: SuperAgentDependencies) {
   }
 
   return { receive, processEvents, sendActions, approve: (id: string, raw: unknown, actorId: string) => decide(id, true, raw, actorId),
-    reject: (id: string, raw: unknown, actorId: string) => decide(id, false, raw, actorId), retry, overview, incidentDetail, setPaused };
+    reject: (id: string, raw: unknown, actorId: string) => decide(id, false, raw, actorId), retry, overview, incidentDetail, setPaused, searchKnowledge };
 }
 
 export type SuperAgent = ReturnType<typeof createSuperAgent>;

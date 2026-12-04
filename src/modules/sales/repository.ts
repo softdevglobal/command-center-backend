@@ -45,7 +45,11 @@ export interface SalesRepository {
 
   /** False when the event id was already received. */
   insertInboxEvent(event: InboxEventRecord): Promise<boolean>;
-  updateInboxEvent(eventId: string, patch: { status: InboxEventRecord["status"]; leadId: string | null; processedAt: string }): Promise<void>;
+  /** With `onlyFrom`, changes the event only while its status is one of them. False when nothing changed. */
+  updateInboxEvent(eventId: string, patch: { status: InboxEventRecord["status"]; leadId: string | null; processedAt: string }, onlyFrom?: readonly InboxEventRecord["status"][]): Promise<boolean>;
+  getInboxEvent(eventId: string): Promise<InboxEventRecord | null>;
+  /** Newest first. */
+  listInboxEvents(query: { statuses: readonly InboxEventRecord["status"][]; businessRef?: string; limit: number }): Promise<InboxEventRecord[]>;
 
   insertAudit(entry: AuditRecord): Promise<void>;
   timeline(tenantId: string, leadId: string): Promise<Timeline>;
@@ -126,6 +130,14 @@ function database(): SupabaseClient {
   const key = getSupabaseServiceRoleKey();
   if (!url || !key) throw new Error("Sales storage is not configured.");
   return createSupabaseClient(url, key);
+}
+
+function toInboxEvent(row: Row): InboxEventRecord {
+  return {
+    eventId: str(row.event_id), product: "trade", type: str(row.type) as InboxEventRecord["type"], businessRef: str(row.business_ref),
+    leadRef: strOrNull(row.lead_ref), occurredAt: str(row.occurred_at), status: str(row.status) as InboxEventRecord["status"],
+    leadId: strOrNull(row.lead_id), receivedAt: str(row.received_at), processedAt: strOrNull(row.processed_at),
+  };
 }
 
 function fail(what: string): never {
@@ -320,9 +332,24 @@ export function createSupabaseSalesRepository(client: () => SupabaseClient = dat
       if (result.error) fail("insert product event");
       return true;
     },
-    async updateInboxEvent(eventId, patch) {
-      const result = await client().from("sales_events_inbox").update({ status: patch.status, lead_id: patch.leadId, processed_at: patch.processedAt }).eq("event_id", eventId);
+    async updateInboxEvent(eventId, patch, onlyFrom) {
+      let query = client().from("sales_events_inbox").update({ status: patch.status, lead_id: patch.leadId, processed_at: patch.processedAt }).eq("event_id", eventId);
+      if (onlyFrom) query = query.in("status", [...onlyFrom]);
+      const result = await query.select("event_id");
       if (result.error) fail("update product event");
+      return (result.data ?? []).length > 0;
+    },
+    async getInboxEvent(eventId) {
+      const result = await client().from("sales_events_inbox").select("*").eq("event_id", eventId).maybeSingle();
+      if (result.error) fail("read product event");
+      return result.data ? toInboxEvent(result.data as Row) : null;
+    },
+    async listInboxEvents(query) {
+      let request = client().from("sales_events_inbox").select("*").in("status", [...query.statuses]);
+      if (query.businessRef !== undefined) request = request.eq("business_ref", query.businessRef);
+      const result = await request.order("received_at", { ascending: false }).limit(query.limit);
+      if (result.error) fail("list product events");
+      return ((result.data ?? []) as Row[]).map(toInboxEvent);
     },
 
     async insertAudit(entry) {

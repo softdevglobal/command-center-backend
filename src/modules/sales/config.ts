@@ -25,7 +25,27 @@ export type SalesConfig = {
   /** AI_SALES_EVENTS_ENABLED and SALES_EVENTS_SECRET_TRADE for signed product events. */
   eventsEnabled: boolean;
   eventsSecret: string | null;
+  /**
+   * AI_SALES_REMINDER_EMAILS, used only while AI_SALES_REMINDER_EMAIL_ENABLED=true: the team's addresses
+   * (comma separated, at most 10) told by email when a follow-up becomes due. Empty means no emails.
+   */
+  reminderEmails: readonly string[];
+  /** AI_SALES_TRADE_SALES_URL: HTTPS link to Trade's Sales tab, put in reminder emails. */
+  tradeSalesUrl: string | null;
 };
+
+const EMAIL = /^[^\s@,<>"']{1,64}@[A-Za-z0-9.-]{1,190}\.[A-Za-z]{2,24}$/;
+
+function httpsUrl(value: string | undefined): string | null {
+  const raw = value?.trim();
+  if (!raw) return null;
+  try {
+    const url = new URL(raw);
+    return url.protocol === "https:" && !url.username && !url.password ? url.toString() : null;
+  } catch {
+    return null;
+  }
+}
 
 function list(value: string | undefined): string[] {
   return (value ?? "").split(",").map(item => item.trim()).filter(Boolean);
@@ -60,5 +80,9 @@ export function salesConfig(env: Env = process.env): SalesConfig {
     bridgeUrl: bridgeUrl(env.AI_SALES_TRADE_BRIDGE_URL, env),
     eventsEnabled: env.AI_SALES_EVENTS_ENABLED === "true",
     eventsSecret: dedicatedSecret("SALES_EVENTS_SECRET_TRADE", env),
+    reminderEmails: env.AI_SALES_REMINDER_EMAIL_ENABLED === "true"
+      ? [...new Set(list(env.AI_SALES_REMINDER_EMAILS).map(address => address.toLowerCase()).filter(address => EMAIL.test(address)))].slice(0, 10)
+      : [],
+    tradeSalesUrl: httpsUrl(env.AI_SALES_TRADE_SALES_URL),
   };
 }

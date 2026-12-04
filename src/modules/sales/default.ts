@@ -1,14 +1,16 @@
 import { searchSuperKnowledge } from "../super-rag/search.js";
 import { createSalesBridgeClient, type SalesBridgeClient } from "./bridge-client.js";
 import { salesConfig } from "./config.js";
+import { zeptoReminderMailer } from "./reminder-mail.js";
 import { createSupabaseSalesRepository } from "./repository.js";
 import { createSalesService } from "./service.js";
 
-/** The production wiring: Supabase storage, environment settings and Super RAG search for Trade. */
+/** The production wiring: Supabase storage, environment settings, Super RAG search for Trade and reminder email. */
 export const salesService = createSalesService({
   repository: createSupabaseSalesRepository(),
   config: () => salesConfig(),
   searchKnowledge: query => searchSuperKnowledge({ product: "trade", query }),
+  reminderMailer: zeptoReminderMailer,
 });
 
 export function defaultSalesBridge(): SalesBridgeClient | null {
