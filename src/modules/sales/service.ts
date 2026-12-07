@@ -60,6 +60,7 @@ const createPlanSchema = z.object({
   reason: z.string().trim().min(1).max(500),
 }).strict();
 const approvePlanSchema = z.object({ expectedLeadVersion: z.number().int().min(1), testContactConfirmed: z.literal(true) }).strict();
+const planOutcomeSchema = z.object({ outcome: z.enum(["ANSWERED", "NO_ANSWER", "FAILED"]), confirmed: z.literal(true) }).strict();
 const pipelineSchema = z.object({
   stage: z.enum(SALES_STAGES).optional(),
   limit: z.coerce.number().int().min(1).max(100).default(50),
@@ -118,7 +119,7 @@ export type LeadDto = {
   timezone: string; source: string; notes: string; nextAction: string; nextActionAt: string;
   nextActionTaskId?: string; pendingCallPlanId: string | null;
 };
-export type CallPlanDto = Pick<CallPlanRecord, "id" | "state" | "dueAt" | "timezone" | "reason" | "eligibility" | "dialled">;
+export type CallPlanDto = Pick<CallPlanRecord, "id" | "state" | "dueAt" | "timezone" | "reason" | "eligibility" | "dialled" | "resultCode">;
 
 function leadDto(lead: LeadRecord, pendingCallPlanId: string | null): LeadDto {
   return {
@@ -133,6 +134,7 @@ function leadDto(lead: LeadRecord, pendingCallPlanId: string | null): LeadDto {
 
 const planDto = (plan: CallPlanRecord): CallPlanDto => ({
   id: plan.id, state: plan.state, dueAt: plan.dueAt, timezone: plan.timezone, reason: plan.reason, eligibility: plan.eligibility, dialled: plan.dialled,
+  resultCode: plan.resultCode,
 });
 
 const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -388,6 +390,22 @@ export function createSalesService(deps: SalesDependencies) {
       });
       if (!updated) throw new SalesError(409, "PLAN_NOT_PENDING", "Only a plan waiting for review can be approved.");
       await audit(tenantId, leadId, actor, "call_plan.approved", { planId });
+      return { callPlan: planDto(updated) };
+    },
+
+    /**
+     * A person records what happened on a call whose result the bridge could not confirm (state UNKNOWN), for
+     * example after checking with the test contact or the phone system. Only an unknown result can be set,
+     * nothing is dialled, and a later result from the bridge does not change it.
+     */
+    async setPlanOutcome(leadId: string, planId: string, raw: unknown, actor: Actor) {
+      const tenantId = tenant();
+      const input = parse(planOutcomeSchema, raw);
+      const plan = await repo.getPlan(tenantId, planId);
+      if (!plan || plan.leadId !== leadId || plan.deletedAt) throw notFound("Call plan");
+      const updated = await repo.updatePlan(tenantId, planId, ["UNKNOWN"], { state: input.outcome, resultCode: "SET_BY_STAFF", leaseUntil: null, updatedAt: iso() });
+      if (!updated) throw new SalesError(409, "PLAN_RESULT_KNOWN", "Only a call with an unknown result can have its outcome set.");
+      await audit(tenantId, leadId, actor, "call_plan.outcome_set", { planId, outcome: input.outcome, previousCode: plan.resultCode });
       return { callPlan: planDto(updated) };
     },
 
@@ -737,20 +755,25 @@ export function createSalesService(deps: SalesDependencies) {
       return counts;
     },
 
-    /** Asks the bridge for results the worker did not hear back about. The bridge keeps them for an hour. */
+    /**
+     * Asks the bridge for results the worker did not hear back about. The bridge keeps them for a day, also
+     * across a restart. A call it cannot confirm stays UNKNOWN, with its code, for a person to set
+     * (admin.setPlanOutcome); it is never dialled again.
+     */
     async reconcileCallPlans(bridge: SalesBridgeClient | null): Promise<{ checked: number; settled: number }> {
       const counts = { checked: 0, settled: 0 };
       if (!bridge) return counts;
       const current = now().getTime();
-      const plans = await repo.plansToReconcile(new Date(current - 60 * 60_000).toISOString(), new Date(current - 3 * 60_000).toISOString());
+      const plans = await repo.plansToReconcile(new Date(current - 24 * 60 * 60_000).toISOString(), new Date(current - 3 * 60_000).toISOString());
       for (const plan of plans) {
         counts.checked++;
         const result = await bridge.status(plan.id);
         if (result && (result.status === "ANSWERED" || result.status === "NO_ANSWER" || result.status === "FAILED")) {
           const updated = await repo.updatePlan(plan.tenantId, plan.id, ["DIAL_REQUESTED", "UNKNOWN"], { state: result.status, resultCode: result.code, updatedAt: iso() });
           if (updated) counts.settled++;
-        } else if (!result && plan.state === "DIAL_REQUESTED") {
-          await repo.updatePlan(plan.tenantId, plan.id, ["DIAL_REQUESTED"], { state: "UNKNOWN", resultCode: "RESULT_NOT_CONFIRMED", updatedAt: iso() });
+        } else if (plan.state === "DIAL_REQUESTED" && (!result || result.code !== "DIAL_IN_PROGRESS")) {
+          // The bridge does not know the call, or knows it was never confirmed (for example it restarted mid-dial).
+          await repo.updatePlan(plan.tenantId, plan.id, ["DIAL_REQUESTED"], { state: "UNKNOWN", resultCode: result?.code ?? "RESULT_NOT_CONFIRMED", updatedAt: iso() });
         }
       }
       return counts;

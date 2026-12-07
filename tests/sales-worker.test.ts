@@ -132,6 +132,56 @@ test("a rejected dial fails the plan, and an unknown result is settled later fro
   assert.deepEqual([other.state.plans.get(second.plan.id)!.state, other.state.plans.get(second.plan.id)!.dialled], ["FAILED", false]);
 });
 
+test("a person sets the outcome of a call the bridge could not confirm, and it is never dialled again", async () => {
+  const fx = salesFixture();
+  const { lead, plan } = await approvedPlan(fx);
+  const bridge = fakeBridge();
+  bridge.next.push({ status: "UNKNOWN", code: "BRIDGE_UNREACHABLE" });
+  await fx.service.worker.processDueCallPlans(bridge);
+  fx.advance(5 * 60_000);
+  bridge.statuses.set(plan.id, null);
+  assert.deepEqual(await fx.service.worker.reconcileCallPlans(bridge), { checked: 1, settled: 0 });
+  assert.deepEqual([fx.state.plans.get(plan.id)!.state, fx.state.plans.get(plan.id)!.resultCode], ["UNKNOWN", "BRIDGE_UNREACHABLE"]);
+
+  await assert.rejects(fx.service.admin.setPlanOutcome(lead.id, plan.id, { outcome: "NO_ANSWER" }, STAFF), { status: 400 });
+  await assert.rejects(fx.service.admin.setPlanOutcome(lead.id, plan.id, { outcome: "CANCELLED", confirmed: true }, STAFF), { status: 400 });
+  const set = await fx.service.admin.setPlanOutcome(lead.id, plan.id, { outcome: "NO_ANSWER", confirmed: true }, STAFF);
+  assert.deepEqual([set.callPlan.state, set.callPlan.resultCode], ["NO_ANSWER", "SET_BY_STAFF"]);
+  assert.ok(fx.state.audit.some(entry => entry.action === "call_plan.outcome_set" && entry.detail.outcome === "NO_ANSWER" && entry.detail.previousCode === "BRIDGE_UNREACHABLE"));
+  await assert.rejects(fx.service.admin.setPlanOutcome(lead.id, plan.id, { outcome: "ANSWERED", confirmed: true }, STAFF), { status: 409, code: "PLAN_RESULT_KNOWN" });
+
+  // A late answer from the bridge does not change what the person set, and nothing is dialled again.
+  bridge.statuses.set(plan.id, { status: "ANSWERED", code: "PBX_ANSWERED" });
+  assert.equal((await fx.service.worker.reconcileCallPlans(bridge)).checked, 0);
+  assert.equal(fx.state.plans.get(plan.id)!.state, "NO_ANSWER");
+  assert.equal((await fx.service.worker.processDueCallPlans(bridge)).claimed, 0);
+  assert.equal(bridge.dials.length, 1);
+
+  // A plan that was never dialled cannot be given an outcome.
+  const otherFx = salesFixture();
+  const other = await approvedPlan(otherFx);
+  await assert.rejects(otherFx.service.admin.setPlanOutcome(other.lead.id, other.plan.id, { outcome: "ANSWERED", confirmed: true }, STAFF), { status: 409 });
+});
+
+test("a dial the bridge reports as unconfirmed (for example it restarted mid-dial) becomes unknown with that code", async () => {
+  const fx = salesFixture();
+  const { plan } = await approvedPlan(fx);
+  Object.assign(fx.state.plans.get(plan.id)!, { state: "DIAL_REQUESTED", dialled: true, updatedAt: fx.now().toISOString() });
+  fx.advance(5 * 60_000);
+  const bridge = fakeBridge();
+  bridge.statuses.set(plan.id, { status: "UNKNOWN", code: "DIAL_IN_PROGRESS" });
+  await fx.service.worker.reconcileCallPlans(bridge);
+  assert.equal(fx.state.plans.get(plan.id)!.state, "DIAL_REQUESTED", "still dialling: asked again later");
+  bridge.statuses.set(plan.id, { status: "UNKNOWN", code: "BRIDGE_RESTARTED_DURING_DIAL" });
+  await fx.service.worker.reconcileCallPlans(bridge);
+  assert.deepEqual([fx.state.plans.get(plan.id)!.state, fx.state.plans.get(plan.id)!.resultCode], ["UNKNOWN", "BRIDGE_RESTARTED_DURING_DIAL"]);
+  // The bridge keeps results for a day, so a result found hours later still settles the call.
+  fx.advance(5 * 60 * 60_000);
+  bridge.statuses.set(plan.id, { status: "NO_ANSWER", code: "PBX_NO_ANSWER" });
+  assert.deepEqual(await fx.service.worker.reconcileCallPlans(bridge), { checked: 1, settled: 1 });
+  assert.equal(fx.state.plans.get(plan.id)!.state, "NO_ANSWER");
+});
+
 test("due follow-ups become reminders once, crashed claims are retried, and deleted leads cancel theirs", async () => {
   const fx = salesFixture();
   const lead = await fx.createLead();

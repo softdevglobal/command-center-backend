@@ -11,7 +11,7 @@ export type DialResult =
 
 export interface SalesBridgeClient {
   dial(request: DialRequest): Promise<DialResult>;
-  /** The bridge keeps results for an hour. Null when it no longer knows the call. */
+  /** The bridge keeps results for a day, also across a restart. Null when it does not know the call. */
   status(id: string): Promise<DialResult | null>;
 }
 

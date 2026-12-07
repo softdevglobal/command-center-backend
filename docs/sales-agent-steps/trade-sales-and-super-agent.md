@@ -124,12 +124,17 @@ Reminder emails use the ZeptoMail settings Command Center already has for its ot
 | `SALES_EVENTS_SECRET_TRADE` | the same value as Command Center |
 | `COMMAND_CENTRE_BACKEND_URL` | already set for the Sales tab (the Command Center API base, including `/api`) |
 | `CRON_SECRET` | already set; it also authorises the new `/api/cron/agent-link-outbox` |
+| `AGENT_LINK_ALERT_EMAIL` | optional: a team address told once when messages to Command Center fail (counts, reasons and event types only). Unset: no alert emails; failed messages still show in Sales |
 
 Trade's `vercel.json` runs `/api/cron/agent-link-outbox` every 5 minutes. On the EC2 staging server, add a call to it next to the other cron calls (with the `x-cron-secret` header). It does nothing while `AGENT_LINK_ENABLED` and `SALES_EVENTS_ENABLED` are both off.
 
+A message Command Center refuses (400, 422) is kept as failed straight away. A 401, 403 or 404 means the link is not set up yet (secret, clock, or the feature off or not deployed in Command Center), so it is retried like an outage for about four hours, then kept as failed. Failed messages show in Sales → Trade account events with the reason and what to do, and are never deleted without a person dismissing them.
+
 ### Voice bridge
 
-These already exist, in `.env.example`: `BMSPRO_SALES_TRADE_OUTBOUND_ENABLED`, `BMSPRO_SALES_TRADE_CONTROL_SECRET`, `BMSPRO_SALES_TRADE_CALLER_ID` and (optionally) `BMSPRO_SALES_TRADE_MCP_URL`. No new settings are needed.
+These already exist, in `.env.example`: `BMSPRO_SALES_TRADE_OUTBOUND_ENABLED`, `BMSPRO_SALES_TRADE_CONTROL_SECRET`, `BMSPRO_SALES_TRADE_CALLER_ID` and (optionally) `BMSPRO_SALES_TRADE_MCP_URL`.
+
+The bridge records every dial in a private file before placing it, so a restart never redials a plan. The file holds ids, a keyed hash of the number and result codes, and keeps them for a day. It defaults to `./state/sales-trade-receipts.json`; set `BMSPRO_SALES_TRADE_RECEIPTS_FILE` to put it somewhere else. The bridge's user must be able to write to that folder. If it cannot, the bridge refuses the dial (the worker tries again while the plan is due) rather than place a call it could not account for.
 
 ## 4. Processes
 
@@ -161,11 +166,12 @@ Use test businesses, test mailboxes and the team's own phones only. Staging shar
 6. Approve a plan due in 10 minutes, inside calling hours (weekdays 9am–8pm, Saturday 9am–5pm, in the lead's time zone).
 7. The test phone rings. On the call, ask a price question, agree to a follow-up, then say "don't call me again".
 8. Check the lead's history: the outcome, the follow-up and the opt-out should all be there. The plan's state shows the result. A new plan for that number can be saved but not approved.
+8a. Result unknown: restart the bridge while a test call is ringing. Within a few minutes the plan shows **Result unknown** (bridge restarted during the dial) and is not dialled again. Ask the test contact what happened, then choose what happened and press **Set result** on the plan. The history shows a super admin set it. A plan with a known result cannot be changed this way.
 
 **Super Agent**
 9. In Trade, connect a test mailbox, then revoke the app's access in the provider's account settings. The next sync marks it "needs reconnect".
 10. In Command Center, the Super Agent tab shows one open incident and one action waiting for approval. Approve it.
-11. The owner of the test business gets one notification and one push. Tapping it opens Emails.
+11. The owner of the test business gets one notification and one push. Tapping it opens Emails. The action in Command Center shows "result NOTIFIED"; "result NOTIFIED_NO_PUSH" means the notification was stored but no phone push reached anyone (no phone registered, or the push failed).
 12. Open the incident and ask a question under **Search this business's knowledge** (for example how to reconnect email). Passages from that business's published knowledge appear, the audit trail shows the search with the titles found, and the owner is not contacted. A question the knowledge does not cover shows "No published passage matches".
 13. Reconnect the mailbox. The incident moves to Resolved, and the search form is no longer offered.
 14. Break the mailbox again (an incident opens), then disconnect it in Trade's Emails settings. The incident moves to Closed and its unsent action is withdrawn.
