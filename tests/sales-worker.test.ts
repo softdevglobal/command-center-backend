@@ -1,0 +1,168 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import test from "node:test";
+import { phoneHash } from "../src/modules/sales/phone.js";
+import type { TaskRecord } from "../src/modules/sales/types.js";
+import { approvedPlan, fakeBridge, salesFixture, STAFF, TENANT, TEST_PHONE } from "./helpers/sales-fixture.js";
+
+function task(fx: ReturnType<typeof salesFixture>, leadId: string, overrides: Partial<TaskRecord> = {}): TaskRecord {
+  const at = fx.now().toISOString();
+  return {
+    id: randomUUID(), tenantId: TENANT, leadId, type: "follow_up", dueAt: at, status: "pending", attempts: 0, leaseUntil: null,
+    dedupeKey: `test:${randomUUID()}`, notes: "Call back", createdByType: "ai", createdBy: "sales-call:test", lastErrorCode: null,
+    createdAt: at, updatedAt: at, ...overrides,
+  };
+}
+
+test("the worker does nothing while it, outbound calling or the bridge is off, or while Sales is paused", async () => {
+  const fx = salesFixture();
+  const { plan } = await approvedPlan(fx);
+  const bridge = fakeBridge();
+  fx.setConfig({ workerEnabled: false });
+  assert.equal((await fx.service.worker.processDueCallPlans(bridge)).skipped, "OUTBOUND_DISABLED");
+  fx.setConfig({ workerEnabled: true, outboundEnabled: false });
+  assert.equal((await fx.service.worker.processDueCallPlans(bridge)).skipped, "OUTBOUND_DISABLED");
+  fx.setConfig({ outboundEnabled: true });
+  assert.equal((await fx.service.worker.processDueCallPlans(null)).skipped, "BRIDGE_NOT_CONFIGURED");
+  await fx.service.admin.setPaused({ paused: true }, STAFF);
+  assert.equal((await fx.service.worker.processDueCallPlans(bridge)).skipped, "PAUSED");
+  assert.equal(bridge.dials.length, 0);
+  assert.equal(fx.state.plans.get(plan.id)!.state, "APPROVED");
+  fx.setConfig({ workerEnabled: false });
+  assert.deepEqual(await fx.service.worker.processDueTasks(), { claimed: 0, reminders: 0, cancelled: 0, emails: 0 });
+});
+
+test("an approved plan is dialled once, with a token bound to its lead, plan and number", async () => {
+  const fx = salesFixture();
+  const { lead, plan } = await approvedPlan(fx);
+  const bridge = fakeBridge();
+  const [first, second] = await Promise.all([fx.service.worker.processDueCallPlans(bridge), fx.service.worker.processDueCallPlans(bridge)]);
+  assert.equal(first.dialled + second.dialled, 1);
+  assert.equal((await fx.service.worker.processDueCallPlans(bridge)).claimed, 0);
+  assert.equal(bridge.dials.length, 1);
+  const dial = bridge.dials[0]!;
+  assert.deepEqual({ id: dial.id, leadId: dial.leadId, number: dial.number }, { id: plan.id, leadId: lead.id, number: TEST_PHONE });
+  assert.match(dial.callId, /^[0-9a-f-]{36}$/);
+  assert.match(dial.scopeToken, /^sst1\./);
+  const stored = fx.state.plans.get(plan.id)!;
+  assert.equal(stored.state, "ANSWERED");
+  assert.equal(stored.dialled, true);
+  assert.equal(stored.callId, dial.callId);
+});
+
+test("a busy bridge puts the plan back without dialling, and a later pass tries again", async () => {
+  const fx = salesFixture();
+  const { plan } = await approvedPlan(fx);
+  const bridge = fakeBridge();
+  bridge.next.push({ status: "BUSY", code: "BRIDGE_BUSY" });
+  assert.equal((await fx.service.worker.processDueCallPlans(bridge)).dialled, 0);
+  assert.equal(fx.state.plans.get(plan.id)!.state, "APPROVED");
+  assert.equal(fx.state.plans.get(plan.id)!.dialled, false);
+  assert.equal((await fx.service.worker.processDueCallPlans(bridge)).claimed, 0, "waits for the short lease");
+  fx.advance(3 * 60_000);
+  assert.equal((await fx.service.worker.processDueCallPlans(bridge)).dialled, 1);
+  assert.equal(bridge.dials.length, 2);
+});
+
+test("every rule is checked again just before dialling", async () => {
+  const cases: [string, (fx: ReturnType<typeof salesFixture>, leadId: string) => Promise<void>, string, string][] = [
+    ["lead edited after approval", async (fx, leadId) => { fx.state.leads.get(leadId)!.version++; }, "FAILED", "LEAD_CHANGED_AFTER_APPROVAL"],
+    ["number removed from the test list", async fx => { fx.setConfig({ testNumbers: new Set() }); }, "FAILED", "NOT_ALLOWLISTED"],
+    ["number suppressed", async fx => { await fx.repository.insertSuppression({ tenantId: TENANT, product: "trade", phoneHash: phoneHash(TEST_PHONE), reason: "opt_out" }); }, "CANCELLED", "SUPPRESSED"],
+    ["today blocked", async fx => { fx.setConfig({ blockedDates: new Set(["2026-12-07"]) }); }, "FAILED", "OUTSIDE_CALLING_HOURS"],
+    ["more than two hours late", async fx => { fx.advance(3 * 60 * 60_000); }, "FAILED", "PLAN_EXPIRED"],
+    ["lead deleted", async (fx, leadId) => { fx.state.leads.get(leadId)!.deletedAt = fx.now().toISOString(); }, "CANCELLED", "LEAD_DELETED"],
+  ];
+  for (const [name, change, state, code] of cases) {
+    const fx = salesFixture();
+    const { lead, plan } = await approvedPlan(fx);
+    await change(fx, lead.id);
+    const bridge = fakeBridge();
+    assert.equal((await fx.service.worker.processDueCallPlans(bridge)).stopped, 1, name);
+    assert.equal(bridge.dials.length, 0, name);
+    assert.deepEqual([fx.state.plans.get(plan.id)!.state, fx.state.plans.get(plan.id)!.resultCode], [state, code], name);
+  }
+});
+
+test("a rejected dial fails the plan, and an unknown result is settled later from the bridge", async () => {
+  const fx = salesFixture();
+  const { plan } = await approvedPlan(fx);
+  const bridge = fakeBridge();
+  bridge.next.push({ status: "UNKNOWN", code: "BRIDGE_UNREACHABLE" });
+  await fx.service.worker.processDueCallPlans(bridge);
+  assert.equal(fx.state.plans.get(plan.id)!.state, "UNKNOWN");
+  assert.equal((await fx.service.worker.reconcileCallPlans(bridge)).checked, 0, "too soon to ask");
+  fx.advance(5 * 60_000);
+  bridge.statuses.set(plan.id, { status: "NO_ANSWER", code: null });
+  assert.deepEqual(await fx.service.worker.reconcileCallPlans(bridge), { checked: 1, settled: 1 });
+  assert.equal(fx.state.plans.get(plan.id)!.state, "NO_ANSWER");
+
+  const other = salesFixture();
+  const second = await approvedPlan(other);
+  const rejecting = fakeBridge();
+  rejecting.next.push({ status: "REJECTED", code: "BRIDGE_SALES_DISABLED" });
+  await other.service.worker.processDueCallPlans(rejecting);
+  assert.deepEqual([other.state.plans.get(second.plan.id)!.state, other.state.plans.get(second.plan.id)!.dialled], ["FAILED", false]);
+});
+
+test("due follow-ups become reminders once, crashed claims are retried, and deleted leads cancel theirs", async () => {
+  const fx = salesFixture();
+  const lead = await fx.createLead();
+  const due = await fx.repository.insertTask(task(fx, lead.id));
+  await fx.repository.insertTask(task(fx, lead.id, { dueAt: "2026-12-09T00:00:00.000Z" }));
+  const [first, second] = await Promise.all([fx.service.worker.processDueTasks(), fx.service.worker.processDueTasks()]);
+  assert.equal(first.reminders + second.reminders, 1);
+  assert.equal(fx.state.tasks.get(due.id)!.status, "due");
+  assert.equal((await fx.service.admin.dueTasks()).tasks.find(item => item.id === due.id)?.businessName, "Test Plumbing");
+  assert.deepEqual(await fx.service.admin.completeTask(due.id, STAFF), { done: true });
+  assert.equal(fx.state.tasks.get(due.id)!.status, "done");
+
+  // A worker that crashed after claiming: the lease runs out and the next pass picks the task up.
+  const crashed = await fx.repository.insertTask(task(fx, lead.id));
+  await fx.repository.claimDueTasks(10, 120);
+  assert.equal((await fx.service.worker.processDueTasks()).claimed, 0);
+  fx.advance(3 * 60_000);
+  assert.equal((await fx.service.worker.processDueTasks()).reminders, 1);
+  assert.equal(fx.state.tasks.get(crashed.id)!.status, "due");
+
+  const gone = await fx.createLead({ businessName: "Gone" });
+  const orphan = await fx.repository.insertTask(task(fx, gone.id));
+  fx.state.leads.get(gone.id)!.deletedAt = fx.now().toISOString();
+  assert.equal((await fx.service.worker.processDueTasks()).cancelled, 1);
+  assert.equal(fx.state.tasks.get(orphan.id)!.status, "cancelled");
+});
+
+test("reminder emails are off by default, then go once per due task with no contact details", async () => {
+  const fx = salesFixture();
+  const lead = await fx.createLead({ businessName: "Test Plumbing\r\nBcc: someone@example.test" });
+  await fx.repository.insertTask(task(fx, lead.id));
+  assert.equal((await fx.service.worker.processDueTasks()).emails, 0);
+  assert.equal(fx.mails.length, 0);
+
+  fx.setConfig({ reminderEmails: ["sales-team@example.test"] });
+  const due = await fx.repository.insertTask(task(fx, lead.id, { type: "demo" }));
+  const [first, second] = await Promise.all([fx.service.worker.processDueTasks(), fx.service.worker.processDueTasks()]);
+  assert.equal(first.emails + second.emails, 1);
+  assert.equal(fx.mails.length, 1);
+  const mail = fx.mails[0]!;
+  assert.deepEqual(mail.to, ["sales-team@example.test"]);
+  assert.equal(mail.subject, "Sales follow-up due: Test Plumbing Bcc: someone@example.test");
+  assert.match(mail.text, /Demo for Test Plumbing/);
+  assert.match(mail.text, /Australia\/Sydney/);
+  assert.match(mail.html, /https:\/\/trade\.example\.test\/dashboard\/sales/);
+  for (const part of [mail.subject, mail.text, mail.html]) {
+    assert.doesNotMatch(part, /Test Contact|contact@example\.test|\+?61412345678|Call back/);
+  }
+  const sent = fx.state.audit.find(item => item.action === "task.reminder_email")!;
+  assert.deepEqual(sent.detail, { taskId: due.id, status: "accepted", code: null });
+
+  // A failed send is recorded and the task still shows as due; it is not sent again.
+  const failing = await fx.repository.insertTask(task(fx, lead.id));
+  fx.mailer.next.push({ status: "failed", code: "EMAIL_HTTP_500" });
+  const result = await fx.service.worker.processDueTasks();
+  assert.deepEqual([result.reminders, result.emails], [1, 0]);
+  assert.equal(fx.state.tasks.get(failing.id)!.status, "due");
+  assert.deepEqual(fx.state.audit.filter(item => item.action === "task.reminder_email").map(item => item.detail.status), ["accepted", "failed"]);
+  assert.equal((await fx.service.worker.processDueTasks()).claimed, 0);
+  assert.equal(fx.mails.length, 2);
+});

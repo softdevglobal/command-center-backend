@@ -54,6 +54,11 @@ import openAiLiveRoutes from "./ai/openai-live.routes.js";
 import { onboardingRouters } from "./ai/onboarding.routes.js";
 import onboardingCallRoutes from "./ai/onboarding-call.routes.js";
 import aiAgentActivityRoutes from "./ai/ai-agent-activity.routes.js";
+import tradeSalesRoutes from "./sales/trade-sales.routes.js";
+import salesEventsRoutes from "./sales/sales-events.routes.js";
+import salesTradeMcpRoutes from "./ai/sales-trade-mcp.routes.js";
+import agentLinkRoutes from "./agent-link.routes.js";
+import superAgentRoutes from "./super-agent.routes.js";
 import sophieMailRoutes from "./sophie-mail.routes.js";
 
 const router = Router();
@@ -111,6 +116,12 @@ router.use("/ai/mock/voice", aiMockVoiceRoutes);
 router.use("/ai/text-test", textTestRoutes);
 router.use("/ai/openai/live", openAiLiveRoutes);
 router.use("/ai/agent-activity", aiAgentActivityRoutes);
+// Trade Sales Agent and Super Agent (docs/sales-agent-steps/trade-sales-and-super-agent.md). All off by default.
+router.use("/sales/trade", tradeSalesRoutes);
+router.use("/sales/events", salesEventsRoutes);
+router.use("/ai/mcp/sales/trade", salesTradeMcpRoutes);
+router.use("/agent-link", agentLinkRoutes);
+router.use("/super-agent", superAgentRoutes);
 router.use("/super-admin/sophie-mail", sophieMailRoutes);
 router.use("/bms-pink/ai/mcp", bmsPinkAiMcpRoutes);
 // Legacy voice-bridge MCP path; retain it while deployments migrate to bms_pink.

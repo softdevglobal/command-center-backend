@@ -66,6 +66,9 @@ app.use(morgan("dev"));
 // OpenAI webhook signatures use the raw request bytes. Parse this endpoint as
 // a small raw body before the normal JSON parser consumes it.
 app.use("/api/ai/openai/live/webhook", express.raw({ type: "application/json", limit: "1mb" }));
+// Signed sales events and agent-link reports are verified over their exact bytes, so they get raw bodies too.
+app.use("/api/sales/events", express.raw({ type: "application/json", limit: "16kb" }));
+app.use("/api/agent-link/events", express.raw({ type: "application/json", limit: "16kb" }));
 app.use(express.json({ limit: "100mb" }));
 app.use(express.urlencoded({ extended: true, limit: "100mb" }));
 

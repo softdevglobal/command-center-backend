@@ -1,0 +1,69 @@
+import { z } from "zod";
+
+/**
+ * Talks to the voice bridge's outbound Sales endpoint (bmspro-voice-bridge src/agents/sales/trade/outbound.mjs).
+ * The bridge dials one approved test call and answers once the dial has a result.
+ */
+export type DialRequest = { id: string; leadId: string; callId: string; number: string; contactName: string; scopeToken: string };
+export type DialResult =
+  | { status: "ANSWERED" | "NO_ANSWER" | "FAILED" | "UNKNOWN"; code: string | null }
+  | { status: "BUSY" | "REJECTED"; code: string };
+
+export interface SalesBridgeClient {
+  dial(request: DialRequest): Promise<DialResult>;
+  /** The bridge keeps results for an hour. Null when it no longer knows the call. */
+  status(id: string): Promise<DialResult | null>;
+}
+
+const resultSchema = z.object({ status: z.string(), code: z.string().max(80).nullish() }).passthrough();
+
+function mapStatus(raw: unknown): DialResult {
+  const parsed = resultSchema.safeParse(raw);
+  if (!parsed.success) return { status: "UNKNOWN", code: "BRIDGE_RESPONSE_INVALID" };
+  const code = parsed.data.code ?? null;
+  switch (parsed.data.status) {
+    case "ANSWERED": case "NO_ANSWER": case "FAILED": case "UNKNOWN": return { status: parsed.data.status, code };
+    // Still dialling when the bridge answered: the result is checked again later.
+    case "DIAL_REQUESTED": return { status: "UNKNOWN", code: code ?? "DIAL_IN_PROGRESS" };
+    default: return { status: "UNKNOWN", code: "BRIDGE_STATUS_UNEXPECTED" };
+  }
+}
+
+export function createSalesBridgeClient(input: { baseUrl: string; controlSecret: string; fetcher?: typeof fetch }): SalesBridgeClient {
+  const fetcher = input.fetcher ?? fetch;
+  const headers = { Authorization: `Bearer ${input.controlSecret}`, "Content-Type": "application/json" };
+  return {
+    async dial(request) {
+      let response: Response;
+      try {
+        response = await fetcher(`${input.baseUrl}/sophie-sales-call`, {
+          method: "POST", headers, body: JSON.stringify(request), redirect: "error",
+          // The bridge answers after the phone rings out or is answered, so allow time for the dial.
+          signal: AbortSignal.timeout(120_000),
+        });
+      } catch {
+        return { status: "UNKNOWN", code: "BRIDGE_UNREACHABLE" };
+      }
+      if (response.status === 429) return { status: "BUSY", code: "BRIDGE_BUSY" };
+      if (response.status === 401 || response.status === 403) return { status: "REJECTED", code: "BRIDGE_UNAUTHORIZED" };
+      if (response.status === 400 || response.status === 409) return { status: "REJECTED", code: `BRIDGE_REJECTED_${response.status}` };
+      if (response.status === 404 || response.status === 405) return { status: "REJECTED", code: "BRIDGE_SALES_DISABLED" };
+      if (!response.ok) return { status: "UNKNOWN", code: `BRIDGE_HTTP_${response.status}` };
+      try { return mapStatus(await response.json()); }
+      catch { return { status: "UNKNOWN", code: "BRIDGE_RESPONSE_INVALID" }; }
+    },
+    async status(id) {
+      let response: Response;
+      try {
+        response = await fetcher(`${input.baseUrl}/sophie-sales-call/status?id=${encodeURIComponent(id)}`, {
+          method: "GET", headers: { Authorization: headers.Authorization }, redirect: "error", signal: AbortSignal.timeout(15_000),
+        });
+      } catch {
+        return null;
+      }
+      if (response.status === 404 || !response.ok) return null;
+      try { return mapStatus(await response.json()); }
+      catch { return null; }
+    },
+  };
+}
