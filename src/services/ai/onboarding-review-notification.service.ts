@@ -131,7 +131,7 @@ const store: ReviewNoticeStore = {
   async retryFailed(input, channel) {
     const { data, error } = await table().update({ status: "processing", code: null, updated_at: new Date().toISOString() })
       .eq("draft_id", input.draftId).eq("configuration_hash", input.configurationHash).eq("channel", channel)
-      .eq("status", "failed").select("channel").maybeSingle().abortSignal(AbortSignal.timeout(5000));
+      .eq("status", "failed").select("channel").abortSignal(AbortSignal.timeout(5000)).maybeSingle();
     if (error) throw ledgerError(error);
     return Boolean(data);
   },

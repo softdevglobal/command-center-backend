@@ -23,7 +23,7 @@ export type PinkSubmissionRecord = { fingerprint: string; result?: PinkSubmissio
 type CatalogService = { id: unknown; name: unknown; duration?: unknown; price?: unknown };
 export type PinkBookingDependencies = {
   scope(): Promise<PinkMcpTenant>;
-  branch(tenant: PinkMcpTenant): Promise<{ timezone?: unknown }>;
+  branch(tenant: PinkMcpTenant): Promise<{ timezone?: unknown; name?: unknown }>;
   services(tenant: PinkMcpTenant): Promise<CatalogService[]>;
   availability(tenant: PinkMcpTenant, date: string, serviceIds: string[]): Promise<Record<string, unknown>>;
   saveOffer(token: string, offer: PinkSlotOffer): Promise<void>;

@@ -703,6 +703,19 @@ export function createSalesService(deps: SalesDependencies) {
         const callId = newId();
         const dialling = await repo.updatePlan(plan.tenantId, plan.id, ["APPROVED"], { state: "DIAL_REQUESTED", dialled: true, callId, updatedAt: iso() });
         if (!dialling) continue;
+        // The last check, now that the plan is marked as dialling and nothing else can cancel it: an opt-out,
+        // a refusal, a deletion or an edit that landed since the checks above still stops the call. An opt-out
+        // on another lead with the same number does not cancel this plan, so only this check catches it.
+        const fresh = await repo.getLead(plan.tenantId, plan.leadId);
+        const late = !fresh || fresh.deletedAt ? { code: "LEAD_DELETED" }
+          : fresh.version !== plan.approvedLeadVersion ? { code: "LEAD_CHANGED_AFTER_APPROVAL" }
+          : await callBlockedReason(plan.tenantId, fresh);
+        if (late) {
+          counts.stopped++;
+          await repo.updatePlan(plan.tenantId, plan.id, ["DIAL_REQUESTED"], { state: "CANCELLED", dialled: false, callId: null, resultCode: late.code, leaseUntil: null, updatedAt: iso() });
+          await audit(plan.tenantId, plan.leadId, { type: "system", id: "sales-worker" }, "call_plan.stopped", { planId: plan.id, code: late.code });
+          continue;
+        }
         const scopeToken = createScopeToken({ product: "trade", tenantId: plan.tenantId, leadId: lead.id, planId: plan.id, callId, phone: lead.phone }, config.scopeSecret, now());
         const result = await bridge.dial({ id: plan.id, leadId: lead.id, callId, number: lead.phone, contactName: lead.contactName.slice(0, 120), scopeToken });
         if (result.status === "BUSY") {

@@ -84,6 +84,33 @@ test("every rule is checked again just before dialling", async () => {
   }
 });
 
+test("an opt-out or change that lands after the checks but before the dial still stops the call", async () => {
+  const cases: [string, (fx: ReturnType<typeof salesFixture>, leadId: string) => Promise<void>, string][] = [
+    // An opt-out on another lead with the same number: it cancels that lead's plans, not this one.
+    ["number suppressed", async fx => { await fx.repository.insertSuppression({ tenantId: TENANT, product: "trade", phoneHash: phoneHash(TEST_PHONE), reason: "opt_out" }); }, "SUPPRESSED"],
+    ["calls refused", async (fx, leadId) => { await fx.repository.upsertPermission({ tenantId: TENANT, leadId, channel: "call", status: "refused", source: "test", updatedAt: fx.now().toISOString() }); }, "CALL_REFUSED"],
+    ["lead edited", async (fx, leadId) => { fx.state.leads.get(leadId)!.version++; }, "LEAD_CHANGED_AFTER_APPROVAL"],
+    ["lead deleted", async (fx, leadId) => { fx.state.leads.get(leadId)!.deletedAt = fx.now().toISOString(); }, "LEAD_DELETED"],
+  ];
+  for (const [name, change, code] of cases) {
+    const fx = salesFixture();
+    const { lead, plan } = await approvedPlan(fx);
+    // The change lands right after the plan is marked as dialling, after every earlier check passed.
+    const updatePlan = fx.repository.updatePlan.bind(fx.repository);
+    fx.repository.updatePlan = async (tenantId, id, from, patch) => {
+      const updated = await updatePlan(tenantId, id, from, patch);
+      if (patch.state === "DIAL_REQUESTED") await change(fx, lead.id);
+      return updated;
+    };
+    const bridge = fakeBridge();
+    const counts = await fx.service.worker.processDueCallPlans(bridge);
+    assert.deepEqual([counts.dialled, counts.stopped, bridge.dials.length], [0, 1, 0], name);
+    const stored = fx.state.plans.get(plan.id)!;
+    assert.deepEqual([stored.state, stored.resultCode, stored.dialled, stored.callId], ["CANCELLED", code, false, null], name);
+    assert.ok(fx.state.audit.some(entry => entry.action === "call_plan.stopped" && entry.detail.code === code), name);
+  }
+});
+
 test("a rejected dial fails the plan, and an unknown result is settled later from the bridge", async () => {
   const fx = salesFixture();
   const { plan } = await approvedPlan(fx);
