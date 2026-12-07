@@ -85,13 +85,16 @@ test("call plans: create, list, approve, cancel and delete through the API", asy
     const created = await request("POST", `/leads/${lead.id}/call-plans`, { requestKey: randomUUID(), expectedLeadVersion: 1, localDateTime: "2026-12-07T15:00", timezone: "Australia/Sydney", reason: "Test call" });
     assert.equal(created.status, 201);
     const plan = created.body.callPlan;
-    assert.deepEqual(Object.keys(plan).sort(), ["dialled", "dueAt", "eligibility", "id", "reason", "resultCode", "state", "timezone"]);
+    assert.deepEqual(Object.keys(plan).sort(), ["callResult", "dialled", "dueAt", "eligibility", "id", "reason", "resultCode", "state", "timezone"]);
+    assert.equal(plan.callResult, null);
     assert.equal((await request("GET", `/leads/${lead.id}/call-plans`)).body.callPlans.length, 1);
     assert.equal((await request("POST", `/leads/${lead.id}/call-plans/${plan.id}/approve`, { expectedLeadVersion: 1 })).status, 400);
     const approved = await request("POST", `/leads/${lead.id}/call-plans/${plan.id}/approve`, { expectedLeadVersion: 1, testContactConfirmed: true });
     assert.equal(approved.body.callPlan.state, "APPROVED");
     const early = await request("POST", `/leads/${lead.id}/call-plans/${plan.id}/outcome`, { outcome: "ANSWERED", confirmed: true });
     assert.deepEqual([early.status, early.body.code], [409, "PLAN_RESULT_KNOWN"], "only an unknown result can be set");
+    const notAnswered = await request("POST", `/leads/${lead.id}/call-plans/${plan.id}/call-result`, { outcome: "interested", confirmed: true });
+    assert.deepEqual([notAnswered.status, notAnswered.body.code], [409, "CALL_NOT_ANSWERED"], "only an answered call can have its result saved");
     assert.equal((await request("POST", `/leads/${lead.id}/call-plans/${plan.id}/cancel`)).body.callPlan.state, "CANCELLED");
     assert.equal((await request("DELETE", `/leads/${lead.id}/call-plans/${plan.id}`)).body.deleted, true);
     assert.deepEqual((await request("GET", `/leads/${lead.id}/call-plans`)).body.callPlans, []);

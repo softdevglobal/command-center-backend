@@ -80,6 +80,9 @@ export function createMemorySalesRepository(clock: () => Date = () => new Date()
     async insertStageEvent(event) { if (stageEvents.some(other => other.dedupeKey === event.dedupeKey)) return false; stageEvents.push(copy(event)); return true; },
     async stageEventExists(dedupeKey) { return stageEvents.some(event => event.dedupeKey === dedupeKey); },
     async insertOutcome(outcome) { if (outcomes.some(other => other.callId === outcome.callId)) return false; outcomes.push(copy(outcome)); return true; },
+    async listOutcomes(tenantId, leadId) {
+      return copy(outcomes.filter(outcome => outcome.tenantId === tenantId && outcome.leadId === leadId).reverse());
+    },
     async upsertPermission(input) { permissions.set(`${input.leadId}:${input.channel}`, { status: input.status }); },
     async getPermissionStatus(leadId, channel) { return permissions.get(`${leadId}:${channel}`)?.status ?? "unknown"; },
     async insertSuppression(input) { suppressions.add(`${input.tenantId}:${input.product}:${input.phoneHash}`); },

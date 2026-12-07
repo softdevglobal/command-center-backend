@@ -32,6 +32,8 @@ export interface SalesRepository {
   stageEventExists(dedupeKey: string): Promise<boolean>;
   /** False when the call already has an outcome. */
   insertOutcome(outcome: CallOutcomeRecord): Promise<boolean>;
+  /** The lead's saved call results, newest first. */
+  listOutcomes(tenantId: string, leadId: string): Promise<CallOutcomeRecord[]>;
   upsertPermission(input: { tenantId: string; leadId: string; channel: ContactChannel; status: PermissionStatus; source: string; updatedAt: string }): Promise<void>;
   getPermissionStatus(leadId: string, channel: ContactChannel): Promise<PermissionStatus>;
   insertSuppression(input: { tenantId: string; product: "trade"; phoneHash: string; reason: "opt_out" | "wrong_number" | "staff" }): Promise<void>;
@@ -264,6 +266,15 @@ export function createSupabaseSalesRepository(client: () => SupabaseClient = dat
       if (isUniqueViolation(result.error)) return false;
       if (result.error) fail("insert call outcome");
       return true;
+    },
+    async listOutcomes(tenantId, leadId) {
+      const result = await client().from("sales_call_outcomes").select("*").eq("tenant_id", tenantId).eq("lead_id", leadId)
+        .order("created_at", { ascending: false }).limit(200);
+      if (result.error) fail("list call outcomes");
+      return ((result.data ?? []) as Row[]).map(row => ({
+        id: str(row.id), tenantId: str(row.tenant_id), leadId: str(row.lead_id), callId: str(row.call_id), planId: strOrNull(row.plan_id),
+        outcome: str(row.outcome) as CallOutcomeRecord["outcome"], summary: str(row.summary), createdAt: str(row.created_at),
+      }));
     },
     async upsertPermission(input) {
       const result = await client().from("sales_contact_permissions").upsert({

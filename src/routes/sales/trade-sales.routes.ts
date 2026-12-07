@@ -52,6 +52,7 @@ export function createTradeSalesRouter(options: { service?: SalesService; author
   router.post("/leads/:id/call-plans/:planId/cancel", handle(200, (sales, req, actor) => sales.admin.cancelPlan(param(req, "id"), param(req, "planId"), actor)));
   router.post("/leads/:id/call-plans/:planId/approve", handle(200, (sales, req, actor) => sales.admin.approvePlan(param(req, "id"), param(req, "planId"), req.body, actor)));
   router.post("/leads/:id/call-plans/:planId/outcome", handle(200, (sales, req, actor) => sales.admin.setPlanOutcome(param(req, "id"), param(req, "planId"), req.body, actor)));
+  router.post("/leads/:id/call-plans/:planId/call-result", handle(200, (sales, req, actor) => sales.admin.saveCallResult(param(req, "id"), param(req, "planId"), req.body, actor)));
   router.delete("/leads/:id/call-plans/:planId", handle(200, (sales, req, actor) => sales.admin.deletePlan(param(req, "id"), param(req, "planId"), actor)));
 
   router.get("/pipeline", handle(200, (sales, req) => sales.admin.pipeline(req.query)));
