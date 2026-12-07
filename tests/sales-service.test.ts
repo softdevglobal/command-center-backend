@@ -135,6 +135,30 @@ test("call plans: one open plan per lead, calling hours, and approval only for a
   assert.deepEqual((await fx.service.admin.listLeads()).leads, []);
 });
 
+test("with calls to any number on, a super admin can approve a number that is not on the test list, and every other rule still applies", async () => {
+  const OTHER = "+61498765432";
+  const plan = (_leadId: string) => ({ requestKey: randomUUID(), expectedLeadVersion: 1, localDateTime: "2026-12-07T15:00", timezone: "Australia/Sydney", reason: "Sales call" });
+  const approve = (fx: ReturnType<typeof salesFixture>, leadId: string, planId: string) =>
+    fx.service.admin.approvePlan(leadId, planId, { expectedLeadVersion: 1, testContactConfirmed: true }, STAFF);
+
+  const fx = salesFixture({ testNumbers: new Set() });
+  const lead = await fx.createLead({ phone: OTHER });
+  const created = await fx.service.admin.createPlan(lead.id, plan(lead.id), STAFF);
+  await assert.rejects(approve(fx, lead.id, created.callPlan.id), rejectsWith("NO_TEST_NUMBERS"), "off by default");
+  fx.setConfig({ anyNumber: true });
+  assert.equal((await fx.service.admin.settings()).anyNumber, true);
+  const approved = await approve(fx, lead.id, created.callPlan.id);
+  assert.equal(approved.callPlan.state, "APPROVED");
+  assert.ok(fx.state.audit.some(entry => entry.action === "call_plan.approved" && entry.detail.numbers === "any"));
+
+  const optedOut = salesFixture({ testNumbers: new Set(), anyNumber: true });
+  await optedOut.repository.insertSuppression({ tenantId: TENANT, product: "trade", phoneHash: phoneHash(OTHER), reason: "opt_out" });
+  const second = await optedOut.createLead({ phone: OTHER });
+  const secondPlan = await optedOut.service.admin.createPlan(second.id, plan(second.id), STAFF);
+  await assert.rejects(approve(optedOut, second.id, secondPlan.callPlan.id), rejectsWith("SUPPRESSED"));
+  await assert.rejects(optedOut.service.admin.createPlan(second.id, { ...plan(second.id), localDateTime: "2026-12-07T21:00" }, STAFF), rejectsWith("OUTSIDE_CALLING_HOURS"));
+});
+
 test("a suppressed number cannot be approved for a call, even as a new lead", async () => {
   const fx = salesFixture();
   await fx.repository.insertSuppression({ tenantId: TENANT, product: "trade", phoneHash: phoneHash(TEST_PHONE), reason: "opt_out" });

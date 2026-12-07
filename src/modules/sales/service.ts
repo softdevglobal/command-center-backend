@@ -380,16 +380,20 @@ export function createSalesService(deps: SalesDependencies) {
       if (!plan || plan.leadId !== leadId || plan.deletedAt) throw notFound("Call plan");
       if (plan.state !== "PENDING_REVIEW") throw new SalesError(409, "PLAN_NOT_PENDING", "Only a plan waiting for review can be approved.");
       const config = deps.config();
-      if (!config.testNumbers.size) throw new SalesError(403, "NO_TEST_NUMBERS", "No authorised test numbers are configured, so no call can be approved.");
-      if (!config.testNumbers.has(lead.phone)) throw new SalesError(403, "NOT_ALLOWLISTED", "Only an authorised test contact can be approved for a call.");
+      if (!config.anyNumber) {
+        if (!config.testNumbers.size) throw new SalesError(403, "NO_TEST_NUMBERS", "No authorised test numbers are configured, so no call can be approved.");
+        if (!config.testNumbers.has(lead.phone)) throw new SalesError(403, "NOT_ALLOWLISTED", "Only an authorised test contact can be approved for a call.");
+      }
       const blocked = await callBlockedReason(tenantId, lead);
       if (blocked) throw new SalesError(403, blocked.code, blocked.message);
       if (new Date(plan.dueAt).getTime() <= now().getTime()) throw new SalesError(409, "PLAN_TIME_PASSED", "The planned time has passed. Cancel this plan and create a new one.");
+      // "TEST_APPROVED" means approved by a super admin. The database only dials plans with this value, so it
+      // is kept for calls to any number too; the audit entry records which rule allowed the number.
       const updated = await repo.updatePlan(tenantId, planId, ["PENDING_REVIEW"], {
         state: "APPROVED", eligibility: "TEST_APPROVED", approvedBy: actor.id, approvedAt: iso(), approvedLeadVersion: lead.version, updatedAt: iso(),
       });
       if (!updated) throw new SalesError(409, "PLAN_NOT_PENDING", "Only a plan waiting for review can be approved.");
-      await audit(tenantId, leadId, actor, "call_plan.approved", { planId });
+      await audit(tenantId, leadId, actor, "call_plan.approved", { planId, numbers: config.anyNumber ? "any" : "test" });
       return { callPlan: planDto(updated) };
     },
 
@@ -429,7 +433,7 @@ export function createSalesService(deps: SalesDependencies) {
       return {
         paused: stored.paused, updatedAt: stored.updatedAt || null,
         outboundEnabled: config.outboundEnabled, workerEnabled: config.workerEnabled,
-        testNumbersConfigured: config.testNumbers.size, bridgeConfigured: Boolean(config.bridgeUrl && config.controlSecret && config.scopeSecret),
+        testNumbersConfigured: config.testNumbers.size, anyNumber: config.anyNumber, bridgeConfigured: Boolean(config.bridgeUrl && config.controlSecret && config.scopeSecret),
       };
     },
 
@@ -693,7 +697,7 @@ export function createSalesService(deps: SalesDependencies) {
       return counts;
     },
 
-    /** Dials approved test calls when due, after checking every rule again. */
+    /** Dials approved calls when due, after checking every rule again. */
     async processDueCallPlans(bridge: SalesBridgeClient | null): Promise<{ claimed: number; dialled: number; stopped: number; skipped?: string }> {
       const config = deps.config();
       const counts = { claimed: 0, dialled: 0, stopped: 0 };
@@ -712,7 +716,7 @@ export function createSalesService(deps: SalesDependencies) {
         const lead = await repo.getLead(plan.tenantId, plan.leadId);
         if (!lead || lead.deletedAt) { await stop("LEAD_DELETED", "CANCELLED"); continue; }
         if (plan.approvedLeadVersion !== lead.version) { await stop("LEAD_CHANGED_AFTER_APPROVAL"); continue; }
-        if (!config.testNumbers.has(lead.phone)) { await stop("NOT_ALLOWLISTED"); continue; }
+        if (!config.anyNumber && !config.testNumbers.has(lead.phone)) { await stop("NOT_ALLOWLISTED"); continue; }
         const blocked = await callBlockedReason(plan.tenantId, lead);
         if (blocked) { await stop(blocked.code, "CANCELLED"); continue; }
         if (now().getTime() - new Date(plan.dueAt).getTime() > 2 * 60 * 60_000) { await stop("PLAN_EXPIRED"); continue; }

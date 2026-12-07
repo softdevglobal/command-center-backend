@@ -14,8 +14,14 @@ export type SalesConfig = {
   outboundEnabled: boolean;
   /** AI_SALES_WORKER_ENABLED: runs follow-up reminders and approved test calls. */
   workerEnabled: boolean;
-  /** AI_SALES_TRADE_TEST_NUMBERS: the only numbers a call plan may be approved for (comma separated). */
+  /** AI_SALES_TRADE_TEST_NUMBERS: the only numbers a call plan may be approved for (comma separated), unless anyNumber is on. */
   testNumbers: ReadonlySet<string>;
+  /**
+   * AI_SALES_TRADE_ANY_NUMBER_ENABLED: a super admin may approve a call to any Australian number, not only the
+   * test numbers. Every other rule still applies to each call: a person approves it, calling hours in the
+   * business's time zone, blocked dates, the opt-out list and refused calls. Off by default.
+   */
+  anyNumber: boolean;
   /** AI_SALES_TRADE_BLOCKED_DATES: YYYY-MM-DD dates with no calls, such as public holidays. */
   blockedDates: ReadonlySet<string>;
   scopeSecret: string | null;
@@ -74,6 +80,7 @@ export function salesConfig(env: Env = process.env): SalesConfig {
     outboundEnabled: env.AI_SALES_TRADE_OUTBOUND_ENABLED === "true",
     workerEnabled: env.AI_SALES_WORKER_ENABLED === "true",
     testNumbers: new Set(list(env.AI_SALES_TRADE_TEST_NUMBERS).map(normalizePhone).filter((phone): phone is string => phone !== null)),
+    anyNumber: env.AI_SALES_TRADE_ANY_NUMBER_ENABLED === "true",
     blockedDates: new Set(list(env.AI_SALES_TRADE_BLOCKED_DATES).filter(date => /^\d{4}-\d{2}-\d{2}$/.test(date))),
     scopeSecret: dedicatedSecret("AI_SALES_TRADE_SCOPE_SECRET", env),
     controlSecret: dedicatedSecret("AI_SALES_TRADE_CONTROL_SECRET", env),

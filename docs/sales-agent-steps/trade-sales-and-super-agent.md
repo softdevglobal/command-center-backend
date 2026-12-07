@@ -98,6 +98,7 @@ openssl rand -base64 48
 | `AI_SALES_TRADE_ENABLED` | `true` |
 | `AI_SALES_TENANT_ID` | the Command Center tenant id that owns Trade sales (it must exist in `tenants`) |
 | `AI_SALES_TRADE_TEST_NUMBERS` | the team's own test mobile numbers, comma separated |
+| `AI_SALES_TRADE_ANY_NUMBER_ENABLED` | leave unset (off) for testing. `true` lets a super admin approve a call to any Australian number, not only the test numbers. Each call still needs a person's approval, and calling hours, blocked dates, the opt-out list and refused calls still apply. Before turning it on, confirm the business may call these numbers (for example, the lead asked to be contacted, or the number was checked against the Do Not Call Register). |
 | `AI_SALES_TRADE_BLOCKED_DATES` | public holidays as `YYYY-MM-DD`, comma separated |
 | `AI_SALES_TRADE_BRIDGE_URL` | the bridge's HTTPS control URL |
 | `AI_SALES_TRADE_OUTBOUND_ENABLED` | `false` until step 5 below |

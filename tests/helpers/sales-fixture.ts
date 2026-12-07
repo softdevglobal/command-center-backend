@@ -17,7 +17,7 @@ export const MONDAY_MORNING = "2026-12-07T00:00:00.000Z";
 export function testConfig(overrides: Partial<SalesConfig> = {}): SalesConfig {
   return {
     product: "trade", enabled: true, tenantId: TENANT, outboundEnabled: true, workerEnabled: true,
-    testNumbers: new Set([TEST_PHONE]), blockedDates: new Set(),
+    testNumbers: new Set([TEST_PHONE]), anyNumber: false, blockedDates: new Set(),
     scopeSecret: "scope-secret-for-tests-only-0123456789abcdef", controlSecret: "control-secret-for-tests-only-0123456789ab",
     bridgeUrl: "https://bridge.example.test", eventsEnabled: true, eventsSecret: "events-secret-for-tests-only-0123456789abc",
     reminderEmails: [], tradeSalesUrl: "https://trade.example.test/dashboard/sales",
