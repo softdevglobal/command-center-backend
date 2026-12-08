@@ -155,11 +155,11 @@ test("with calls to any number on, a super admin can approve a number that is no
   const second = await optedOut.createLead({ phone: OTHER });
   const secondPlan = await optedOut.service.admin.createPlan(second.id, plan(second.id), STAFF);
   await assert.rejects(approve(optedOut, second.id, secondPlan.callPlan.id), rejectsWith("SUPPRESSED"));
-  await assert.rejects(optedOut.service.admin.createPlan(second.id, { ...plan(second.id), localDateTime: "2026-12-07T21:00" }, STAFF), rejectsWith("OUTSIDE_CALLING_HOURS"));
+  await assert.rejects(optedOut.service.admin.createPlan(second.id, { ...plan(second.id), localDateTime: "2026-12-07T21:00" }, STAFF), rejectsWith("OPEN_CALL_PLAN"));
 });
 
 test("call plans accept any future minute without a 30-day limit", async () => {
-  for (const localDateTime of ["2026-12-07T11:03", "2027-02-08T15:23"]) {
+  for (const localDateTime of ["2026-12-07T11:03", "2026-12-08T02:11", "2026-12-13T23:17", "2027-02-08T15:23"]) {
     const fx = salesFixture();
     const lead = await fx.createLead();
     const result = await fx.service.admin.createPlan(lead.id, {

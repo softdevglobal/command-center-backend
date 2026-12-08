@@ -64,7 +64,7 @@ test("a call reads its own lead, saves answers once, and books one follow-up", a
   const client = await connect(server.endpoint, scopeToken);
   try {
     const names = (await client.listTools()).tools.map(tool => tool.name).sort();
-    assert.deepEqual(names, ["get_lead_context", "get_next_action", "record_call_outcome", "save_qualification", "schedule_follow_up", "search_sales_knowledge", "suppress_contact"]);
+    assert.deepEqual(names, ["get_lead_context", "get_next_action", "get_plan_facts", "record_call_outcome", "save_qualification", "schedule_follow_up", "search_sales_knowledge", "suppress_contact"]);
 
     const context = await call(client, "get_lead_context");
     assert.equal(context.status, "OK");

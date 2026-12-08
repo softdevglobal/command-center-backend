@@ -4,7 +4,8 @@ import { z } from "zod";
  * Talks to the voice bridge's outbound Sales endpoint (bmspro-voice-bridge src/agents/sales/trade/outbound.mjs).
  * The bridge dials one approved test call and answers once the dial has a result.
  */
-export type DialRequest = { id: string; leadId: string; callId: string; number: string; contactName: string; scopeToken: string };
+/** `callType` only picks the opening line; an older bridge ignores it. */
+export type DialRequest = { id: string; leadId: string; callId: string; number: string; contactName: string; scopeToken: string; callType?: string };
 export type DialResult =
   | { status: "ANSWERED" | "NO_ANSWER" | "FAILED" | "UNKNOWN"; code: string | null }
   | { status: "BUSY" | "REJECTED"; code: string };

@@ -30,15 +30,17 @@ export function salesFixture(overrides: Partial<SalesConfig> = {}, start = MONDA
   let config = testConfig(overrides);
   const memory = createMemorySalesRepository(() => clock);
   const searches: string[] = [];
+  const planFactsList: { plan: string; price: string; trialDays?: number }[] = [{ plan: "Starter", price: "$99 AUD per month", trialDays: 14 }, { plan: "Growth", price: "$199 AUD per month" }];
   const mails: ReminderMail[] = [];
   const mailer: { next: ReminderDelivery[] } = { next: [] };
   const service = createSalesService({
     repository: memory.repository, config: () => config, now: () => clock, newId: randomUUID,
+    planFacts: async plan => plan ? planFactsList.filter(fact => fact.plan.toLowerCase().includes(plan.toLowerCase())) : planFactsList,
     searchKnowledge: async query => { searches.push(query); return { status: "FOUND", passages: [{ title: "Trade plans", text: "Approved plan text." }], message: "Use only these." }; },
     reminderMailer: async mail => { mails.push(mail); return mailer.next.shift() ?? { status: "accepted" }; },
   });
   return {
-    ...memory, service, searches, mails, mailer,
+    ...memory, service, searches, mails, mailer, planFactsList,
     now: () => clock,
     config: () => config,
     setClock(value: string | Date) { clock = new Date(value); },

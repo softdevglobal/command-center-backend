@@ -79,6 +79,9 @@ export function createMemorySalesRepository(clock: () => Date = () => new Date()
 
     async insertStageEvent(event) { if (stageEvents.some(other => other.dedupeKey === event.dedupeKey)) return false; stageEvents.push(copy(event)); return true; },
     async stageEventExists(dedupeKey) { return stageEvents.some(event => event.dedupeKey === dedupeKey); },
+    async recentOutcomes(tenantId, leadId, limit) {
+      return copy(outcomes.filter(outcome => outcome.tenantId === tenantId && outcome.leadId === leadId).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, limit));
+    },
     async insertOutcome(outcome) { if (outcomes.some(other => other.callId === outcome.callId)) return false; outcomes.push(copy(outcome)); return true; },
     async listOutcomes(tenantId, leadId) {
       return copy(outcomes.filter(outcome => outcome.tenantId === tenantId && outcome.leadId === leadId).reverse());

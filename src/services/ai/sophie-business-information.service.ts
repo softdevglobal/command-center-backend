@@ -191,7 +191,7 @@ const defaults: Dependencies = { searchBlackBusinesses, searchTradeBusinesses, g
 export const findEmailBusinessSchema = z.object({
   businessName: z.string().trim().min(3).max(180),
   branchName: z.string().trim().max(180).default(""),
-  product: z.enum(["all", "black", "trade"]).default("all"),
+  product: z.enum(["all", "black", "pink", "trade"]).default("all"),
 });
 
 /** Business references are private to one email MCP session; no phone DID is required. */
