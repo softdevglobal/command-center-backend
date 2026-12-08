@@ -1,3 +1,4 @@
+import { readSalesTranscript } from "../../modules/sales/transcripts.js";
 import { createHmac } from "node:crypto";
 import { Router, type Request, type Response } from "express";
 import { salesConfig, type SalesConfig } from "../../modules/sales/config.js";
@@ -55,6 +56,13 @@ export function createTradeSalesRouter(options: { service?: SalesService; author
   router.post("/leads/:id/call-plans/:planId/outcome", handle(200, (sales, req, actor) => sales.admin.setPlanOutcome(param(req, "id"), param(req, "planId"), req.body, actor)));
   router.post("/leads/:id/call-plans/:planId/call-result", handle(200, (sales, req, actor) => sales.admin.saveCallResult(param(req, "id"), param(req, "planId"), req.body, actor)));
   router.delete("/leads/:id/call-plans/:planId", handle(200, (sales, req, actor) => sales.admin.deletePlan(param(req, "id"), param(req, "planId"), actor)));
+
+  router.get("/leads/:id/call-plans/:planId/transcript", handle(200, async (sales,req)=>{
+    const binding=await sales.admin.recordingBinding(param(req,"id"),param(req,"planId"));
+    const tenantId=(options.config ?? salesConfig)().tenantId;
+    if(!tenantId) throw new SalesError(503,"NOT_CONFIGURED","Sales scope is not configured.");
+    return readSalesTranscript({tenantId,...binding});
+  }));
 
   router.get("/leads/:id/call-plans/:planId/recording-context", handle(200, async (sales, req) => {
     const binding = await sales.admin.recordingBinding(param(req, "id"), param(req, "planId"));
