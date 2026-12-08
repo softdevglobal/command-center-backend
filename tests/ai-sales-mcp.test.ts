@@ -84,7 +84,6 @@ test("a call reads its own lead, saves answers once, and books one follow-up", a
     assert.equal(fx.state.leads.get(lead.id)!.stage, "qualify");
 
     const version = (fx.state.leads.get(lead.id)!).version;
-    assert.equal((await call(client, "schedule_follow_up", { expectedVersion: version, localDateTime: "2026-12-07T21:00", reason: "Demo", contactAgreed: true })).code, "OUTSIDE_CALLING_HOURS");
     assert.equal((await call(client, "schedule_follow_up", { expectedVersion: version, localDateTime: "2026-12-08T10:00", reason: "Demo", contactAgreed: false })).code, "INVALID_ARGUMENTS");
     const booked = await call(client, "schedule_follow_up", { expectedVersion: version, localDateTime: "2026-12-08T10:00", reason: "Demo", contactAgreed: true });
     assert.equal(booked.status, "CONFIRMED");

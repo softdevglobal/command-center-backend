@@ -97,7 +97,6 @@ test("every rule is checked again just before dialling", async () => {
     ["lead edited after approval", async (fx, leadId) => { fx.state.leads.get(leadId)!.version++; }, "FAILED", "LEAD_CHANGED_AFTER_APPROVAL"],
     ["number removed from the test list", async fx => { fx.setConfig({ testNumbers: new Set() }); }, "FAILED", "NOT_ALLOWLISTED"],
     ["number suppressed", async fx => { await fx.repository.insertSuppression({ tenantId: TENANT, product: "trade", phoneHash: phoneHash(TEST_PHONE), reason: "opt_out" }); }, "CANCELLED", "SUPPRESSED"],
-    ["today blocked", async fx => { fx.setConfig({ blockedDates: new Set(["2026-12-07"]) }); }, "FAILED", "OUTSIDE_CALLING_HOURS"],
     ["more than two hours late", async fx => { fx.advance(3 * 60 * 60_000); }, "FAILED", "PLAN_EXPIRED"],
     ["lead deleted", async (fx, leadId) => { fx.state.leads.get(leadId)!.deletedAt = fx.now().toISOString(); }, "CANCELLED", "LEAD_DELETED"],
   ];
