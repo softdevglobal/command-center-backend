@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import { Router, type Request, type Response } from "express";
 import { salesConfig, type SalesConfig } from "../../modules/sales/config.js";
 import { SalesError } from "../../modules/sales/errors.js";
@@ -54,6 +55,26 @@ export function createTradeSalesRouter(options: { service?: SalesService; author
   router.post("/leads/:id/call-plans/:planId/outcome", handle(200, (sales, req, actor) => sales.admin.setPlanOutcome(param(req, "id"), param(req, "planId"), req.body, actor)));
   router.post("/leads/:id/call-plans/:planId/call-result", handle(200, (sales, req, actor) => sales.admin.saveCallResult(param(req, "id"), param(req, "planId"), req.body, actor)));
   router.delete("/leads/:id/call-plans/:planId", handle(200, (sales, req, actor) => sales.admin.deletePlan(param(req, "id"), param(req, "planId"), actor)));
+
+  router.get("/leads/:id/call-plans/:planId/recording-context", handle(200, async (sales, req) => {
+    const binding = await sales.admin.recordingBinding(param(req, "id"), param(req, "planId"));
+    const config = (options.config ?? salesConfig)();
+    if (!config.bridgeUrl || !config.controlSecret) throw new SalesError(503, "BRIDGE_NOT_CONFIGURED", "Sales Voice Bridge is not configured.");
+    const url = new URL(`${config.bridgeUrl}/sophie-sales-call/status`);
+    url.searchParams.set("id", binding.planId);
+    const response = await fetch(url, { headers:{Authorization:`Bearer ${config.controlSecret}`}, redirect:"error", signal:AbortSignal.timeout(10000) });
+    if (response.status === 404) return { context:null, reason:"Call timing is unavailable on the bridge." };
+    if (!response.ok) throw new SalesError(503, "BRIDGE_UNAVAILABLE", "Cannot check Sales call timing.");
+    const body = await response.json();
+    const context = body.recordingContext;
+    if (!context) return { context:null, reason:"Recording is pending or call timing is unavailable." };
+    if (context.numberHash !== createHmac("sha256", config.controlSecret).update(binding.phone).digest("hex") ||
+        context.callId !== binding.callId || context.leadId !== binding.leadId ||
+        !/^\+?\d{6,15}$/.test(context.callerId) || !/^\d{0,6}$/.test(context.dialPrefix ?? "") ||
+        !Number.isSafeInteger(context.answeredAt) || !Number.isSafeInteger(context.endedAt) || context.endedAt < context.answeredAt)
+      throw new SalesError(503, "CALL_BINDING_INVALID", "Sales call timing could not be verified.");
+    return { context:{...binding, callerId:context.callerId, dialPrefix:context.dialPrefix ?? "", answeredAt:context.answeredAt, endedAt:context.endedAt} };
+  }));
 
   router.get("/pipeline", handle(200, (sales, req) => sales.admin.pipeline(req.query)));
   router.get("/settings", handle(200, sales => sales.admin.settings()));

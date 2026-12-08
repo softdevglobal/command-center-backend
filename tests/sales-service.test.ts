@@ -107,11 +107,10 @@ test("the lead list pages with a cursor and shows the open call plan", async () 
   await assert.rejects(fx.service.admin.listLeads("not-a-cursor"), rejectsWith("INVALID_CURSOR"));
 });
 
-test("call plans: one open plan per lead, calling hours, and approval only for allowlisted test numbers", async () => {
+test("call plans accept evening times with one open plan and allowlisted approval", async () => {
   const fx = salesFixture();
   const lead = await fx.createLead();
-  const plan = { requestKey: randomUUID(), expectedLeadVersion: 1, localDateTime: "2026-12-07T15:00", timezone: "Australia/Sydney", reason: "Test call" };
-  await assert.rejects(fx.service.admin.createPlan(lead.id, { ...plan, localDateTime: "2026-12-07T21:00" }, STAFF), rejectsWith("OUTSIDE_CALLING_HOURS"));
+  const plan = { requestKey: randomUUID(), expectedLeadVersion: 1, localDateTime: "2026-12-07T21:00", timezone: "Australia/Sydney", reason: "Test call" };
   await assert.rejects(fx.service.admin.createPlan(lead.id, { ...plan, timezone: "Australia/Perth" }, STAFF), rejectsWith("TIMEZONE_MISMATCH"));
   const created = await fx.service.admin.createPlan(lead.id, plan, STAFF);
   assert.equal(created.callPlan.state, "PENDING_REVIEW");
@@ -156,14 +155,26 @@ test("with calls to any number on, a super admin can approve a number that is no
   const second = await optedOut.createLead({ phone: OTHER });
   const secondPlan = await optedOut.service.admin.createPlan(second.id, plan(second.id), STAFF);
   await assert.rejects(approve(optedOut, second.id, secondPlan.callPlan.id), rejectsWith("SUPPRESSED"));
-  await assert.rejects(optedOut.service.admin.createPlan(second.id, { ...plan(second.id), localDateTime: "2026-12-07T21:00" }, STAFF), rejectsWith("OUTSIDE_CALLING_HOURS"));
+  await assert.rejects(optedOut.service.admin.createPlan(second.id, { ...plan(second.id), localDateTime: "2026-12-07T21:00" }, STAFF), rejectsWith("OPEN_CALL_PLAN"));
+});
+
+test("call plans accept any future minute without a 30-day limit", async () => {
+  for (const localDateTime of ["2026-12-07T11:03", "2026-12-08T02:11", "2026-12-13T23:17", "2027-02-08T15:23"]) {
+    const fx = salesFixture();
+    const lead = await fx.createLead();
+    const result = await fx.service.admin.createPlan(lead.id, {
+      requestKey: randomUUID(), expectedLeadVersion: 1, localDateTime,
+      timezone: "Australia/Sydney", reason: "Test call",
+    }, STAFF);
+    assert.equal(result.callPlan.state, "PENDING_REVIEW");
+  }
 });
 
 test("a suppressed number cannot be approved for a call, even as a new lead", async () => {
   const fx = salesFixture();
   await fx.repository.insertSuppression({ tenantId: TENANT, product: "trade", phoneHash: phoneHash(TEST_PHONE), reason: "opt_out" });
   const lead = await fx.createLead();
-  const plan = await fx.service.admin.createPlan(lead.id, { requestKey: randomUUID(), expectedLeadVersion: 1, localDateTime: "2026-12-07T15:00", timezone: "Australia/Sydney", reason: "Test" }, STAFF);
+  const plan = await fx.service.admin.createPlan(lead.id, { requestKey: randomUUID(), expectedLeadVersion: 1, localDateTime: "2026-12-07T21:00", timezone: "Australia/Sydney", reason: "Test" }, STAFF);
   await assert.rejects(fx.service.admin.approvePlan(lead.id, plan.callPlan.id, { expectedLeadVersion: 1, testContactConfirmed: true }, STAFF), rejectsWith("SUPPRESSED"));
 });
 

@@ -13,7 +13,7 @@ import { reminderMail, type ReminderMailer } from "./reminder-mail.js";
 import type { SalesRepository } from "./repository.js";
 import { createScopeToken, type CallScope } from "./scope-token.js";
 import { decideStageMove, isSalesStage, PRODUCT_EVENT_STAGE, SALES_STAGES, type ProductEventType, type SalesStage } from "./stages.js";
-import { formatLocal, isValidTimeZone, withinCallingHours, zonedLocalToUtc } from "./time.js";
+import { formatLocal, isValidTimeZone, zonedLocalToUtc } from "./time.js";
 import {
   CALL_OUTCOMES, CALL_SENTIMENTS, OPEN_PLAN_STATES, type Actor, type CallOutcome, type CallOutcomeRecord, type CallPlanRecord, type LeadRecord,
   type PlanState, type TaskRecord,
@@ -376,6 +376,14 @@ export function createSalesService(deps: SalesDependencies) {
       return { counts: Object.fromEntries(SALES_STAGES.map(stage => [stage, counts[stage] ?? 0])), leads: rows.map(lead => leadDto(lead, open.get(lead.id) ?? null)) };
     },
 
+    async recordingBinding(leadId: string, planId: string) {
+      const tenantId = tenant();
+      const lead = await liveLead(tenantId, leadId);
+      const plan = hex64.safeParse(planId).success ? await repo.getPlan(tenantId, planId) : null;
+      if (!plan || plan.leadId !== lead.id || plan.deletedAt || !plan.dialled || !plan.callId) throw notFound("Sales call");
+      return { leadId:lead.id, planId:plan.id, callId:plan.callId, phone:lead.phone };
+    },
+
     async listPlans(leadId: string) {
       const tenantId = tenant();
       await liveLead(tenantId, leadId);
@@ -392,11 +400,7 @@ export function createSalesService(deps: SalesDependencies) {
       if (input.timezone !== lead.timezone) throw new SalesError(400, "TIMEZONE_MISMATCH", "Use the lead's business time zone.");
       const due = zonedLocalToUtc(input.localDateTime, lead.timezone);
       if (!due) throw new SalesError(400, "INVALID_TIME", "That time does not exist in the business time zone.");
-      const minutesAhead = (due.getTime() - now().getTime()) / 60_000;
-      if (minutesAhead < 5 || minutesAhead > 30 * 24 * 60) throw new SalesError(400, "TIME_OUT_OF_RANGE", "Choose a time from 5 minutes to 30 days ahead.");
-      if (!withinCallingHours(due, lead.timezone, deps.config().blockedDates)) {
-        throw new SalesError(400, "OUTSIDE_CALLING_HOURS", "Choose a time within calling hours: weekdays 9am to 8pm or Saturday 9am to 5pm, business time.");
-      }
+      if (due.getTime() <= now().getTime()) throw new SalesError(400, "TIME_OUT_OF_RANGE", "Choose a future call time.");
       const callType = input.callType ?? defaultCallType(lead.stage);
       if (!callTypeAllowedFor(callType, lead.stage)) throw callTypeRefused(callType, lead.stage);
       const typeConfig = CALL_TYPE_CONFIG[callType];
@@ -675,10 +679,7 @@ export function createSalesService(deps: SalesDependencies) {
       const due = zonedLocalToUtc(args.localDateTime, lead.timezone);
       if (!due) return rejected("INVALID_TIME", `That time does not exist in ${lead.timezone}. Ask for another time.`);
       const minutesAhead = (due.getTime() - now().getTime()) / 60_000;
-      if (minutesAhead < 15 || minutesAhead > 90 * 24 * 60) return rejected("TIME_OUT_OF_RANGE", "Choose a time from 15 minutes to 90 days ahead.");
-      if (!withinCallingHours(due, lead.timezone, deps.config().blockedDates)) {
-        return rejected("OUTSIDE_CALLING_HOURS", "Choose a time on a weekday between 9am and 8pm, or Saturday between 9am and 5pm, in the business's time zone.");
-      }
+      if (minutesAhead <= 0) return rejected("TIME_OUT_OF_RANGE", "Choose a future follow-up time.");
       if (lead.version !== args.expectedVersion) return rejected("VERSION_CONFLICT", "The lead changed. Call get_lead_context and try once more.");
       const at = iso();
       const taskId = newId();
@@ -826,7 +827,6 @@ export function createSalesService(deps: SalesDependencies) {
         const blocked = await callBlockedReason(plan.tenantId, lead);
         if (blocked) { await stop(blocked.code, "CANCELLED"); continue; }
         if (now().getTime() - new Date(plan.dueAt).getTime() > 2 * 60 * 60_000) { await stop("PLAN_EXPIRED"); continue; }
-        if (!withinCallingHours(now(), lead.timezone, config.blockedDates)) { await stop("OUTSIDE_CALLING_HOURS"); continue; }
 
         const callId = newId();
         const dialling = await repo.updatePlan(plan.tenantId, plan.id, ["APPROVED"], { state: "DIAL_REQUESTED", dialled: true, callId, updatedAt: iso() });

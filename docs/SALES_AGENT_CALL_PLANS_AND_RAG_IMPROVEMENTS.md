@@ -77,7 +77,7 @@ type CallTypeConfig = {
 };
 ```
 
- 
+
 
 Add to `sales_outbound_call_plans` and `createPlanSchema`:
 
