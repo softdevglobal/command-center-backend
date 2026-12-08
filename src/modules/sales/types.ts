@@ -1,10 +1,16 @@
+import type { CallType, ConversationStyle } from "./call-types.js";
 import type { SalesStage } from "./stages.js";
 
 export const PLAN_STATES = ["PENDING_REVIEW", "APPROVED", "DIAL_REQUESTED", "ANSWERED", "NO_ANSWER", "FAILED", "UNKNOWN", "CANCELLED"] as const;
 export type PlanState = (typeof PLAN_STATES)[number];
 export const OPEN_PLAN_STATES: readonly PlanState[] = ["PENDING_REVIEW", "APPROVED", "DIAL_REQUESTED"];
 
-export const CALL_OUTCOMES = ["interested", "not_interested", "call_back_later", "wrong_person", "no_decision", "voicemail", "other"] as const;
+export const CALL_OUTCOMES = [
+  "interested", "not_interested", "call_back_later", "wrong_person", "no_decision", "voicemail", "other",
+  "demo_booked", "needs_human", "gatekeeper", "already_customer",
+] as const;
+export const CALL_SENTIMENTS = ["positive", "neutral", "negative"] as const;
+export type CallSentiment = (typeof CALL_SENTIMENTS)[number];
 export type CallOutcome = (typeof CALL_OUTCOMES)[number];
 
 export const TASK_STATUSES = ["pending", "claimed", "due", "done", "failed", "cancelled"] as const;
@@ -51,6 +57,14 @@ export type CallPlanRecord = {
   dueAt: string;
   timezone: string;
   reason: string;
+  /** Why we are calling and how Sophie talks. Plans made before call types existed read as "callback" and "direct". */
+  callType: CallType;
+  conversationStyle: ConversationStyle;
+  /** Free text from staff. Reaches Sophie only as data in a tool result, never in her instructions. */
+  objective: string;
+  talkingPoints: string[];
+  mustAvoid: string[];
+  contextNote: string;
   dialled: boolean;
   callId: string | null;
   approvedBy: string | null;
@@ -89,6 +103,10 @@ export type CallOutcomeRecord = {
   planId: string | null;
   outcome: CallOutcome;
   summary: string;
+  /** What worried or stopped the contact, as the contact said it. Data, never instructions. */
+  objections: string[];
+  sentiment: CallSentiment | null;
+  nextStep: string;
   createdAt: string;
 };
 
