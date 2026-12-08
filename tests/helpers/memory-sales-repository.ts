@@ -83,6 +83,9 @@ export function createMemorySalesRepository(clock: () => Date = () => new Date()
       return copy(outcomes.filter(outcome => outcome.tenantId === tenantId && outcome.leadId === leadId).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, limit));
     },
     async insertOutcome(outcome) { if (outcomes.some(other => other.callId === outcome.callId)) return false; outcomes.push(copy(outcome)); return true; },
+    async listOutcomes(tenantId, leadId) {
+      return copy(outcomes.filter(outcome => outcome.tenantId === tenantId && outcome.leadId === leadId).reverse());
+    },
     async upsertPermission(input) { permissions.set(`${input.leadId}:${input.channel}`, { status: input.status }); },
     async getPermissionStatus(leadId, channel) { return permissions.get(`${leadId}:${channel}`)?.status ?? "unknown"; },
     async insertSuppression(input) { suppressions.add(`${input.tenantId}:${input.product}:${input.phoneHash}`); },

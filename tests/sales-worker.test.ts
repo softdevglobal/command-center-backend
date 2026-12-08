@@ -191,6 +191,62 @@ test("a person sets the outcome of a call the bridge could not confirm, and it i
   await assert.rejects(otherFx.service.admin.setPlanOutcome(other.lead.id, other.plan.id, { outcome: "ANSWERED", confirmed: true }, STAFF), { status: 409 });
 });
 
+test("a person saves how an answered call went when the Sales Agent did not, only once, and the plan shows it", async () => {
+  const fx = salesFixture();
+  const { lead, plan } = await approvedPlan(fx);
+  await fx.service.worker.processDueCallPlans(fakeBridge());
+  assert.equal(fx.state.plans.get(plan.id)!.state, "ANSWERED");
+  assert.equal((await fx.service.admin.listPlans(lead.id)).callPlans[0]!.callResult, null, "the Sales Agent saved nothing");
+
+  await assert.rejects(fx.service.admin.saveCallResult(lead.id, plan.id, { outcome: "interested" }, STAFF), { status: 400 });
+  await assert.rejects(fx.service.admin.saveCallResult(lead.id, plan.id, { outcome: "maybe", confirmed: true }, STAFF), { status: 400 });
+  await assert.rejects(fx.service.admin.saveCallResult("f".repeat(64), plan.id, { outcome: "interested", confirmed: true }, STAFF), { status: 404 });
+  const saved = await fx.service.admin.saveCallResult(lead.id, plan.id, { outcome: "interested", summary: " Wants a demo next week. ", confirmed: true }, STAFF);
+  assert.deepEqual([saved.callPlan.callResult?.outcome, saved.callPlan.callResult?.summary], ["interested", "Wants a demo next week."]);
+  assert.equal((await fx.service.admin.listPlans(lead.id)).callPlans[0]!.callResult?.outcome, "interested");
+  // The stage moves exactly as for the Sales Agent's result, recorded as the person's change.
+  assert.equal(fx.state.leads.get(lead.id)!.stage, "qualify");
+  assert.ok(fx.state.stageEvents.some(event => event.actorType === "human" && event.toStage === "qualify" && event.reason === "Call result: interested"));
+  assert.ok(fx.state.audit.some(entry => entry.action === "call.outcome" && entry.actorType === "human" && entry.detail.savedBy === "staff"));
+  assert.deepEqual((await fx.service.admin.timeline(lead.id)).callOutcomes.map(item => [item.outcome, item.by]), [["interested", "human"]]);
+  // Saved once: a second result is refused and changes nothing.
+  await assert.rejects(fx.service.admin.saveCallResult(lead.id, plan.id, { outcome: "not_interested", confirmed: true }, STAFF), { status: 409, code: "RESULT_ALREADY_SAVED" });
+  assert.equal(fx.state.leads.get(lead.id)!.stage, "qualify");
+  assert.equal(fx.state.outcomes.length, 1);
+
+  // A result the Sales Agent saved during the call shows on the plan, and a person cannot overwrite it.
+  const agentFx = salesFixture();
+  const agent = await approvedPlan(agentFx);
+  await agentFx.service.worker.processDueCallPlans(fakeBridge());
+  await agentFx.repository.insertOutcome({
+    id: randomUUID(), tenantId: TENANT, leadId: agent.lead.id, callId: agentFx.state.plans.get(agent.plan.id)!.callId!, planId: agent.plan.id,
+    outcome: "call_back_later", summary: "Busy on site.", createdAt: agentFx.now().toISOString(),
+  });
+  assert.equal((await agentFx.service.admin.listPlans(agent.lead.id)).callPlans[0]!.callResult?.outcome, "call_back_later");
+  assert.deepEqual((await agentFx.service.admin.timeline(agent.lead.id)).callOutcomes.map(item => item.by), ["ai"]);
+  await assert.rejects(agentFx.service.admin.saveCallResult(agent.lead.id, agent.plan.id, { outcome: "interested", confirmed: true }, STAFF), { status: 409, code: "RESULT_ALREADY_SAVED" });
+
+  // Only an answered call: not one that was never dialled, and not one that went unanswered.
+  const otherFx = salesFixture();
+  const other = await approvedPlan(otherFx);
+  await assert.rejects(otherFx.service.admin.saveCallResult(other.lead.id, other.plan.id, { outcome: "other", confirmed: true }, STAFF), { status: 409, code: "CALL_NOT_ANSWERED" });
+  const missedFx = salesFixture();
+  const missed = await approvedPlan(missedFx);
+  const missedBridge = fakeBridge();
+  missedBridge.next.push({ status: "NO_ANSWER", code: null });
+  await missedFx.service.worker.processDueCallPlans(missedBridge);
+  assert.equal(missedFx.state.plans.get(missed.plan.id)!.state, "NO_ANSWER");
+  await assert.rejects(missedFx.service.admin.saveCallResult(missed.lead.id, missed.plan.id, { outcome: "voicemail", confirmed: true }, STAFF), { status: 409, code: "CALL_NOT_ANSWERED" });
+});
+
+test("a person's not-interested result moves the lead to lost, as the Sales Agent's would", async () => {
+  const fx = salesFixture();
+  const { lead, plan } = await approvedPlan(fx);
+  await fx.service.worker.processDueCallPlans(fakeBridge());
+  await fx.service.admin.saveCallResult(lead.id, plan.id, { outcome: "not_interested", confirmed: true }, STAFF);
+  assert.equal(fx.state.leads.get(lead.id)!.stage, "lost");
+});
+
 test("a dial the bridge reports as unconfirmed (for example it restarted mid-dial) becomes unknown with that code", async () => {
   const fx = salesFixture();
   const { plan } = await approvedPlan(fx);

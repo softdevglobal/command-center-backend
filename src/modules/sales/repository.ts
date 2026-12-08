@@ -36,6 +36,8 @@ export interface SalesRepository {
   insertOutcome(outcome: CallOutcomeRecord): Promise<boolean>;
   /** The latest call outcomes for a lead, newest first. */
   recentOutcomes(tenantId: string, leadId: string, limit: number): Promise<CallOutcomeRecord[]>;
+  /** The lead's saved call results, newest first. */
+  listOutcomes(tenantId: string, leadId: string): Promise<CallOutcomeRecord[]>;
   upsertPermission(input: { tenantId: string; leadId: string; channel: ContactChannel; status: PermissionStatus; source: string; updatedAt: string }): Promise<void>;
   getPermissionStatus(leadId: string, channel: ContactChannel): Promise<PermissionStatus>;
   insertSuppression(input: { tenantId: string; product: "trade"; phoneHash: string; reason: "opt_out" | "wrong_number" | "staff" }): Promise<void>;
@@ -291,6 +293,12 @@ export function createSupabaseSalesRepository(client: () => SupabaseClient = dat
       if (isUniqueViolation(result.error)) return false;
       if (result.error) fail("insert call outcome");
       return true;
+    },
+    async listOutcomes(tenantId, leadId) {
+      const result = await client().from("sales_call_outcomes").select("*").eq("tenant_id", tenantId).eq("lead_id", leadId)
+        .order("created_at", { ascending: false }).limit(200);
+      if (result.error) fail("list call outcomes");
+      return ((result.data ?? []) as Row[]).map(toOutcome);
     },
     async upsertPermission(input) {
       const result = await client().from("sales_contact_permissions").upsert({

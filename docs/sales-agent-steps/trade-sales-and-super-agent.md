@@ -168,6 +168,7 @@ Use test businesses, test mailboxes and the team's own phones only. Staging shar
 7. The test phone rings. On the call, ask a price question, agree to a follow-up, then say "don't call me again".
 8. Check the lead's history: the outcome, the follow-up and the opt-out should all be there. The plan's state shows the result. A new plan for that number can be saved but not approved.
 8a. Result unknown: restart the bridge while a test call is ringing. Within a few minutes the plan shows **Result unknown** (bridge restarted during the dial) and is not dialled again. Ask the test contact what happened, then choose what happened and press **Set result** on the plan. The history shows a super admin set it. A plan with a known result cannot be changed this way.
+8b. Result not saved: answer a call and hang up before the Sales Agent says goodbye. The plan shows **Answered** with an amber box saying the Sales Agent did not save how it went. Choose how it went, add a short note and press **Save result**. The plan then shows **How it went**, the history shows staff saved it, and Interested moves a Screen lead to Qualify (Not interested: Lost). A second result is refused. When the Sales Agent ends the call itself, it saves the result first (the bridge holds its first goodbye until it has), and the bridge log shows `Sales result saved: yes`.
 
 **Super Agent**
 9. In Trade, connect a test mailbox, then revoke the app's access in the provider's account settings. The next sync marks it "needs reconnect".

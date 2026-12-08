@@ -15,7 +15,8 @@ import { createScopeToken, type CallScope } from "./scope-token.js";
 import { decideStageMove, isSalesStage, PRODUCT_EVENT_STAGE, SALES_STAGES, type ProductEventType, type SalesStage } from "./stages.js";
 import { formatLocal, isValidTimeZone, withinCallingHours, zonedLocalToUtc } from "./time.js";
 import {
-  CALL_OUTCOMES, CALL_SENTIMENTS, OPEN_PLAN_STATES, type Actor, type CallPlanRecord, type LeadRecord, type PlanState, type TaskRecord,
+  CALL_OUTCOMES, CALL_SENTIMENTS, OPEN_PLAN_STATES, type Actor, type CallOutcome, type CallOutcomeRecord, type CallPlanRecord, type LeadRecord,
+  type PlanState, type TaskRecord,
 } from "./types.js";
 
 export type SalesDependencies = {
@@ -75,6 +76,11 @@ const createPlanSchema = z.object({
 }).strict();
 const approvePlanSchema = z.object({ expectedLeadVersion: z.number().int().min(1), testContactConfirmed: z.literal(true) }).strict();
 const planOutcomeSchema = z.object({ outcome: z.enum(["ANSWERED", "NO_ANSWER", "FAILED"]), confirmed: z.literal(true) }).strict();
+const callResultSchema = z.object({
+  outcome: z.enum(CALL_OUTCOMES),
+  summary: z.string().trim().max(1000).default(""),
+  confirmed: z.literal(true),
+}).strict();
 const pipelineSchema = z.object({
   stage: z.enum(SALES_STAGES).optional(),
   limit: z.coerce.number().int().min(1).max(100).default(50),
@@ -138,9 +144,12 @@ export type LeadDto = {
   timezone: string; source: string; notes: string; nextAction: string; nextActionAt: string;
   nextActionTaskId?: string; pendingCallPlanId: string | null;
 };
+/** callResult: how the call went (saved by the Sales Agent during the call, or by staff afterwards); null when not saved. */
 export type CallPlanDto = Pick<CallPlanRecord,
   "id" | "state" | "dueAt" | "timezone" | "reason" | "eligibility" | "dialled" | "resultCode"
-  | "callType" | "conversationStyle" | "objective" | "talkingPoints" | "mustAvoid" | "contextNote">;
+  | "callType" | "conversationStyle" | "objective" | "talkingPoints" | "mustAvoid" | "contextNote"> & {
+  callResult: { outcome: CallOutcome; summary: string; at: string } | null;
+};
 
 function leadDto(lead: LeadRecord, pendingCallPlanId: string | null): LeadDto {
   return {
@@ -153,11 +162,19 @@ function leadDto(lead: LeadRecord, pendingCallPlanId: string | null): LeadDto {
   };
 }
 
-const planDto = (plan: CallPlanRecord): CallPlanDto => ({
-  id: plan.id, state: plan.state, dueAt: plan.dueAt, timezone: plan.timezone, reason: plan.reason, eligibility: plan.eligibility, dialled: plan.dialled,
-  resultCode: plan.resultCode, callType: plan.callType, conversationStyle: plan.conversationStyle, objective: plan.objective,
-  talkingPoints: plan.talkingPoints, mustAvoid: plan.mustAvoid, contextNote: plan.contextNote,
-});
+const planDto = (plan: CallPlanRecord, outcomes: readonly CallOutcomeRecord[] = []): CallPlanDto => {
+  const saved = outcomes.find(outcome => outcome.planId === plan.id || (plan.callId !== null && outcome.callId === plan.callId));
+  return {
+    id: plan.id, state: plan.state, dueAt: plan.dueAt, timezone: plan.timezone, reason: plan.reason, eligibility: plan.eligibility, dialled: plan.dialled,
+    resultCode: plan.resultCode, callType: plan.callType, conversationStyle: plan.conversationStyle, objective: plan.objective,
+    talkingPoints: plan.talkingPoints, mustAvoid: plan.mustAvoid, contextNote: plan.contextNote,
+    callResult: saved ? { outcome: saved.outcome, summary: saved.summary, at: saved.createdAt } : null,
+  };
+};
+
+/** The stage a call result moves the lead to, the same whether the Sales Agent or a person saves it. */
+const resultStage = (stage: SalesStage, outcome: CallOutcome): SalesStage | null =>
+  outcome === "interested" && stage === "screen" ? "qualify" : outcome === "not_interested" ? "lost" : null;
 
 const callTypeRefused = (callType: keyof typeof CALL_TYPE_CONFIG, stage: SalesStage) => new SalesError(
   400, "CALL_TYPE_NOT_ALLOWED",
@@ -335,9 +352,14 @@ export function createSalesService(deps: SalesDependencies) {
       const tenantId = tenant();
       await liveLead(tenantId, id);
       const data = await repo.timeline(tenantId, id);
+      // A result a person saved (saveCallResult) is audited with its plan id; the Sales Agent's is not.
+      const savedByStaff = new Set(data.audit.filter(entry => entry.action === "call.outcome" && entry.actorType === "human").map(entry => entry.detail.planId));
       return {
         stageChanges: data.stageEvents.map(event => ({ at: event.createdAt, from: event.fromStage, to: event.toStage, by: event.actorType, reason: event.reason })),
-        callOutcomes: data.outcomes.map(outcome => ({ at: outcome.createdAt, outcome: outcome.outcome, summary: outcome.summary })),
+        callOutcomes: data.outcomes.map(outcome => ({
+          at: outcome.createdAt, outcome: outcome.outcome, summary: outcome.summary,
+          by: outcome.planId !== null && savedByStaff.has(outcome.planId) ? "human" as const : "ai" as const,
+        })),
         tasks: data.tasks.map(task => ({ id: task.id, type: task.type, dueAt: task.dueAt, status: task.status, notes: task.notes, createdBy: task.createdByType })),
         activity: data.audit.map(entry => ({ at: entry.createdAt, action: entry.action, by: entry.actorType })),
       };
@@ -357,7 +379,8 @@ export function createSalesService(deps: SalesDependencies) {
     async listPlans(leadId: string) {
       const tenantId = tenant();
       await liveLead(tenantId, leadId);
-      return { callPlans: (await repo.listPlans(tenantId, leadId)).map(planDto) };
+      const [plans, outcomes] = await Promise.all([repo.listPlans(tenantId, leadId), repo.listOutcomes(tenantId, leadId)]);
+      return { callPlans: plans.map(plan => planDto(plan, outcomes)) };
     },
 
     async createPlan(leadId: string, raw: unknown, actor: Actor) {
@@ -446,7 +469,31 @@ export function createSalesService(deps: SalesDependencies) {
       const updated = await repo.updatePlan(tenantId, planId, ["UNKNOWN"], { state: input.outcome, resultCode: "SET_BY_STAFF", leaseUntil: null, updatedAt: iso() });
       if (!updated) throw new SalesError(409, "PLAN_RESULT_KNOWN", "Only a call with an unknown result can have its outcome set.");
       await audit(tenantId, leadId, actor, "call_plan.outcome_set", { planId, outcome: input.outcome, previousCode: plan.resultCode });
-      return { callPlan: planDto(updated) };
+      return { callPlan: planDto(updated, await repo.listOutcomes(tenantId, leadId)) };
+    },
+
+    /**
+     * A person saves how an answered call went when the Sales Agent did not, for example because the person
+     * hung up before it saved the result. Only an answered call with no saved result; the stage moves exactly
+     * as it would for the Sales Agent's result (interested: screen to qualify; not interested: lost).
+     */
+    async saveCallResult(leadId: string, planId: string, raw: unknown, actor: Actor) {
+      const tenantId = tenant();
+      const input = parse(callResultSchema, raw);
+      const plan = await repo.getPlan(tenantId, planId);
+      if (!plan || plan.leadId !== leadId || plan.deletedAt) throw notFound("Call plan");
+      if (plan.state !== "ANSWERED" || !plan.callId) throw new SalesError(409, "CALL_NOT_ANSWERED", "Only an answered call can have its result saved.");
+      const lead = await liveLead(tenantId, leadId);
+      const saved = await repo.insertOutcome({
+        id: newId(), tenantId, leadId, callId: plan.callId, planId, outcome: input.outcome, summary: input.summary, objections: [], sentiment: null, nextStep: "", createdAt: iso(),
+      });
+      if (!saved) throw new SalesError(409, "RESULT_ALREADY_SAVED", "This call's result is already saved. Reload the lead to see it.");
+      const to = resultStage(lead.stage, input.outcome);
+      if (to && decideStageMove("ai", lead.stage, to).allowed) {
+        await moveStage({ tenantId, leadId, to, actor: { type: "human", id: actor.id }, reason: `Call result: ${input.outcome}`, dedupeKey: `staff-outcome:${plan.callId}` });
+      }
+      await audit(tenantId, leadId, actor, "call.outcome", { planId, outcome: input.outcome, savedBy: "staff" });
+      return { callPlan: planDto(plan, await repo.listOutcomes(tenantId, leadId)) };
     },
 
     async deletePlan(leadId: string, planId: string, actor: Actor) {
@@ -598,8 +645,7 @@ export function createSalesService(deps: SalesDependencies) {
         outcome: args.outcome, summary: args.summary, objections: args.objections, sentiment: args.sentiment ?? null, nextStep: args.nextStep, createdAt: iso(),
       });
       if (!saved) return { status: "ALREADY_RECORDED", message: "This call's outcome is already saved. Do not record it again." };
-      const to: SalesStage | null = args.outcome === "interested" && bound.lead.stage === "screen" ? "qualify"
-        : args.outcome === "not_interested" ? "lost" : null;
+      const to = resultStage(bound.lead.stage, args.outcome);
       let stage = bound.lead.stage;
       if (to) {
         const moved = await moveStage({ tenantId: scope.tenantId, leadId: bound.lead.id, to, actor: aiActor(scope), reason: `Call outcome: ${args.outcome}`, dedupeKey: `ai-outcome:${scope.callId}` });
