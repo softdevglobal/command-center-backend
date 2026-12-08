@@ -1,6 +1,8 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { createSupabaseClient, getSupabaseProjectUrl, getSupabaseServiceRoleKey } from "../../db/supabase/supabase.client.js";
+import { isCallType, isConversationStyle } from "./call-types.js";
 import type { SalesStage } from "./stages.js";
+import { CALL_SENTIMENTS, type CallSentiment } from "./types.js";
 import type {
   AuditRecord, CallOutcomeRecord, CallPlanRecord, ContactChannel, InboxEventRecord, LeadPatch, LeadRecord,
   PermissionStatus, PlanPatch, PlanState, SettingsRecord, StageEventRecord, TaskPatch, TaskRecord, TaskStatus, Timeline,
@@ -32,6 +34,8 @@ export interface SalesRepository {
   stageEventExists(dedupeKey: string): Promise<boolean>;
   /** False when the call already has an outcome. */
   insertOutcome(outcome: CallOutcomeRecord): Promise<boolean>;
+  /** The latest call outcomes for a lead, newest first. */
+  recentOutcomes(tenantId: string, leadId: string, limit: number): Promise<CallOutcomeRecord[]>;
   /** The lead's saved call results, newest first. */
   listOutcomes(tenantId: string, leadId: string): Promise<CallOutcomeRecord[]>;
   upsertPermission(input: { tenantId: string; leadId: string; channel: ContactChannel; status: PermissionStatus; source: string; updatedAt: string }): Promise<void>;
@@ -63,6 +67,7 @@ export interface SalesRepository {
 type Row = Record<string, unknown>;
 const str = (value: unknown) => (typeof value === "string" ? value : "");
 const strOrNull = (value: unknown) => (typeof value === "string" ? value : null);
+const strList = (value: unknown): string[] => (Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : []);
 const num = (value: unknown) => (typeof value === "number" ? value : Number(value ?? 0));
 
 function toLead(row: Row): LeadRecord {
@@ -98,7 +103,11 @@ function toPlan(row: Row): CallPlanRecord {
   return {
     id: str(row.id), tenantId: str(row.tenant_id), leadId: str(row.lead_id), state: str(row.state) as PlanState,
     eligibility: row.eligibility === "TEST_APPROVED" ? "TEST_APPROVED" : "UNVERIFIED", dueAt: str(row.due_at),
-    timezone: str(row.timezone), reason: str(row.reason), dialled: row.dialled === true, callId: strOrNull(row.call_id),
+    timezone: str(row.timezone), reason: str(row.reason),
+    callType: isCallType(row.call_type) ? row.call_type : "callback",
+    conversationStyle: isConversationStyle(row.conversation_style) ? row.conversation_style : "direct",
+    objective: str(row.objective), talkingPoints: strList(row.talking_points), mustAvoid: strList(row.must_avoid), contextNote: str(row.context_note),
+    dialled: row.dialled === true, callId: strOrNull(row.call_id),
     approvedBy: strOrNull(row.approved_by), approvedAt: strOrNull(row.approved_at),
     approvedLeadVersion: row.approved_lead_version == null ? null : num(row.approved_lead_version),
     attempts: num(row.attempts), leaseUntil: strOrNull(row.lease_until), resultCode: strOrNull(row.result_code),
@@ -111,6 +120,16 @@ const planColumns: Record<keyof PlanPatch, string> = {
   approvedAt: "approved_at", approvedLeadVersion: "approved_lead_version", leaseUntil: "lease_until",
   resultCode: "result_code", deletedAt: "deleted_at", updatedAt: "updated_at",
 };
+
+function toOutcome(row: Row): CallOutcomeRecord {
+  return {
+    id: str(row.id), tenantId: str(row.tenant_id), leadId: str(row.lead_id), callId: str(row.call_id), planId: strOrNull(row.plan_id),
+    outcome: str(row.outcome) as CallOutcomeRecord["outcome"], summary: str(row.summary),
+    // Rows saved before outcomes carried detail have none of these.
+    objections: strList(row.objections), sentiment: (CALL_SENTIMENTS as readonly string[]).includes(str(row.sentiment)) ? str(row.sentiment) as CallSentiment : null,
+    nextStep: str(row.next_step), createdAt: str(row.created_at),
+  };
+}
 
 function toTask(row: Row): TaskRecord {
   return {
@@ -196,7 +215,9 @@ export function createSupabaseSalesRepository(client: () => SupabaseClient = dat
     async insertPlan(plan) {
       const result = await client().from("sales_outbound_call_plans").insert({
         id: plan.id, tenant_id: plan.tenantId, lead_id: plan.leadId, state: plan.state, eligibility: plan.eligibility,
-        due_at: plan.dueAt, timezone: plan.timezone, reason: plan.reason, dialled: plan.dialled, created_by: plan.createdBy,
+        due_at: plan.dueAt, timezone: plan.timezone, reason: plan.reason, call_type: plan.callType, conversation_style: plan.conversationStyle,
+        objective: plan.objective, talking_points: plan.talkingPoints, must_avoid: plan.mustAvoid, context_note: plan.contextNote,
+        dialled: plan.dialled, created_by: plan.createdBy,
         created_at: plan.createdAt, updated_at: plan.updatedAt,
       });
       if (isUniqueViolation(result.error)) {
@@ -258,10 +279,16 @@ export function createSupabaseSalesRepository(client: () => SupabaseClient = dat
       if (result.error) fail("read stage event");
       return Boolean(result.data);
     },
+    async recentOutcomes(tenantId, leadId, limit) {
+      const result = await client().from("sales_call_outcomes").select("*").eq("tenant_id", tenantId).eq("lead_id", leadId).order("created_at", { ascending: false }).limit(limit);
+      if (result.error) fail("read recent call outcomes");
+      return ((result.data ?? []) as Row[]).map(toOutcome);
+    },
     async insertOutcome(outcome) {
       const result = await client().from("sales_call_outcomes").insert({
         tenant_id: outcome.tenantId, lead_id: outcome.leadId, call_id: outcome.callId, plan_id: outcome.planId,
-        outcome: outcome.outcome, summary: outcome.summary, created_at: outcome.createdAt,
+        outcome: outcome.outcome, summary: outcome.summary, objections: outcome.objections, sentiment: outcome.sentiment,
+        next_step: outcome.nextStep, created_at: outcome.createdAt,
       });
       if (isUniqueViolation(result.error)) return false;
       if (result.error) fail("insert call outcome");
@@ -271,10 +298,7 @@ export function createSupabaseSalesRepository(client: () => SupabaseClient = dat
       const result = await client().from("sales_call_outcomes").select("*").eq("tenant_id", tenantId).eq("lead_id", leadId)
         .order("created_at", { ascending: false }).limit(200);
       if (result.error) fail("list call outcomes");
-      return ((result.data ?? []) as Row[]).map(row => ({
-        id: str(row.id), tenantId: str(row.tenant_id), leadId: str(row.lead_id), callId: str(row.call_id), planId: strOrNull(row.plan_id),
-        outcome: str(row.outcome) as CallOutcomeRecord["outcome"], summary: str(row.summary), createdAt: str(row.created_at),
-      }));
+      return ((result.data ?? []) as Row[]).map(toOutcome);
     },
     async upsertPermission(input) {
       const result = await client().from("sales_contact_permissions").upsert({
@@ -385,10 +409,7 @@ export function createSupabaseSalesRepository(client: () => SupabaseClient = dat
           toStage: str(row.to_stage) as SalesStage, actorType: str(row.actor_type) as StageEventRecord["actorType"],
           actorId: str(row.actor_id), reason: str(row.reason), dedupeKey: str(row.dedupe_key), createdAt: str(row.created_at),
         })),
-        outcomes: ((outcomes.data ?? []) as Row[]).map(row => ({
-          id: str(row.id), tenantId: str(row.tenant_id), leadId: str(row.lead_id), callId: str(row.call_id), planId: strOrNull(row.plan_id),
-          outcome: str(row.outcome) as CallOutcomeRecord["outcome"], summary: str(row.summary), createdAt: str(row.created_at),
-        })),
+        outcomes: ((outcomes.data ?? []) as Row[]).map(toOutcome),
         tasks: ((tasks.data ?? []) as Row[]).map(toTask),
         audit: ((audit.data ?? []) as Row[]).map(row => ({
           id: str(row.id), tenantId: str(row.tenant_id), leadId: strOrNull(row.lead_id), actorType: str(row.actor_type) as AuditRecord["actorType"],

@@ -11,6 +11,15 @@ export type SuperRagSettings = {
   dimensions: 1536;
   topK: number;
   maxDistance: number;
+  /** AI_SUPER_RAG_SEARCH_LOG: save each search (question without numbers or emails, outcome, timings) for the gaps report. Needs add-super-rag-v2.sql. */
+  searchLog: boolean;
+  /** AI_SUPER_RAG_GENERATE_QUESTIONS: at index time, ask a small model for the questions each passage answers. Costs one short call per passage. */
+  generateQuestions: boolean;
+  questionModel: string;
+  /** One automatic retry when nothing matched: a looser cut-off, results marked low confidence. */
+  relaxedMaxDistance: number;
+  /** A live call cannot wait on OpenAI: after this many ms meaning search is skipped and text search answers. */
+  semanticDeadlineMs: number;
   passageChars: number;
   totalChars: number;
 };
@@ -26,8 +35,17 @@ export function superRagSettings(env: Env = process.env): SuperRagSettings {
   if (!Number.isFinite(maxDistance) || maxDistance <= 0 || maxDistance >= 2) {
     throw new Error("AI_SUPER_RAG_MAX_DISTANCE must be between 0 and 2 (cosine distance).");
   }
+  const deadline = Number(env.AI_SUPER_RAG_SEMANTIC_DEADLINE_MS || 2500);
+  if (!Number.isInteger(deadline) || deadline < 500 || deadline > 10_000) {
+    throw new Error("AI_SUPER_RAG_SEMANTIC_DEADLINE_MS must be an integer from 500 to 10000.");
+  }
   return {
     enabled: env.AI_SUPER_RAG_ENABLED === "true",
+    searchLog: env.AI_SUPER_RAG_SEARCH_LOG === "true",
+    generateQuestions: env.AI_SUPER_RAG_GENERATE_QUESTIONS === "true",
+    questionModel: env.AI_SUPER_RAG_QUESTION_MODEL?.trim() || "gpt-4o-mini",
+    relaxedMaxDistance: Math.min(maxDistance + 0.15, 1),
+    semanticDeadlineMs: deadline,
     apiKey: env.OPENAI_API_KEY?.trim() ?? "",
     model: env.AI_SUPER_RAG_EMBEDDING_MODEL?.trim() || "text-embedding-3-small",
     dimensions: 1536,

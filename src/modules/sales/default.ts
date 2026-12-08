@@ -1,3 +1,4 @@
+import { createSupabasePlanFactsStore, currentFacts, SYDNEY_TODAY } from "../super-rag/facts.js";
 import { searchSuperKnowledge } from "../super-rag/search.js";
 import { createSalesBridgeClient, type SalesBridgeClient } from "./bridge-client.js";
 import { salesConfig } from "./config.js";
@@ -10,6 +11,7 @@ export const salesService = createSalesService({
   repository: createSupabaseSalesRepository(),
   config: () => salesConfig(),
   searchKnowledge: query => searchSuperKnowledge({ product: "trade", query }),
+  planFacts: async plan => currentFacts(await createSupabasePlanFactsStore().list(), SYDNEY_TODAY(new Date()), plan),
   reminderMailer: zeptoReminderMailer,
 });
 

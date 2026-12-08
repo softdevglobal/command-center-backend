@@ -90,3 +90,55 @@ test("indexing does nothing while AI_SUPER_RAG_ENABLED is off", async () => {
   assert.equal(result.status, "disabled");
   assert.equal(called, false);
 });
+
+// ---------------------------------------------------------------------------------------------------------
+// Generated questions
+import { createQuestionGenerator, parseQuestions } from "../src/modules/super-rag/questions.js";
+
+test("generated questions are cleaned: numbering removed, only real questions, at most three, no repeats", () => {
+  const raw = "1. How long is the free trial?\n- how long is the free trial?\nThe trial is 14 days.\n2) Do I need a card to start?\n* Can I cancel any time?\n* What happens after the trial ends?";
+  assert.deepEqual(parseQuestions(raw), ["How long is the free trial?", "Do I need a card to start?", "Can I cancel any time?"]);
+  assert.deepEqual(parseQuestions(""), []);
+});
+
+test("the question writer is off unless it is switched on and has a key", () => {
+  assert.equal(createQuestionGenerator(superRagSettings({ OPENAI_API_KEY: "key" })), null);
+  assert.equal(createQuestionGenerator(superRagSettings({ AI_SUPER_RAG_GENERATE_QUESTIONS: "true" })), null);
+  assert.ok(createQuestionGenerator(superRagSettings({ AI_SUPER_RAG_GENERATE_QUESTIONS: "true", OPENAI_API_KEY: "key" })));
+});
+
+test("the question writer sends the passage as data and survives a failure", async () => {
+  const on = superRagSettings({ AI_SUPER_RAG_GENERATE_QUESTIONS: "true", OPENAI_API_KEY: "key" });
+  let sent = "";
+  const ok = createQuestionGenerator(on, (async (_url: unknown, init?: RequestInit) => {
+    sent = String(init?.body);
+    return new Response(JSON.stringify({ choices: [{ message: { content: "How long is the free trial?\nDo I need a card?" } }] }), { status: 200 });
+  }) as typeof fetch)!;
+  assert.deepEqual(await ok("The trial lasts 14 days."), ["How long is the free trial?", "Do I need a card?"]);
+  assert.match(sent, /Passage:/);
+  const broken = createQuestionGenerator(on, (async () => { throw new Error("network"); }) as typeof fetch)!;
+  assert.deepEqual(await broken("anything"), []);
+  const refused = createQuestionGenerator(on, (async () => new Response("no", { status: 429 })) as typeof fetch)!;
+  assert.deepEqual(await refused("anything"), []);
+});
+
+test("indexing embeds each passage together with its questions, and stores the questions", async () => {
+  const { repository, chunks } = memoryRag([entry()]);
+  const embedded: string[] = [];
+  const result = await indexKnowledgeEntry(entry().id, {
+    repository, settings,
+    embed: async texts => { embedded.push(...texts); return fakeEmbed(texts); },
+    questions: async () => ["How many users does Starter cover?"],
+  });
+  assert.equal(result.status, "indexed");
+  assert.match(embedded[0]!, /Questions this answers:\n- How many users does Starter cover\?/);
+  assert.deepEqual(chunks[0]!.questions, ["How many users does Starter cover?"]);
+  assert.ok(!chunks[0]!.content.includes("Questions this answers"), "the stored passage stays as written");
+});
+
+test("when the question writer fails the passage is indexed without questions", async () => {
+  const { repository, chunks } = memoryRag([entry()]);
+  const result = await indexKnowledgeEntry(entry().id, { repository, settings, embed: fakeEmbed, questions: async () => { throw new Error("model down"); } });
+  assert.equal(result.status, "indexed");
+  assert.deepEqual(chunks[0]!.questions, []);
+});

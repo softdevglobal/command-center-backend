@@ -7,7 +7,7 @@ export function businessNameKey(value: string): string {
 
 export const businessKnowledgeSchema = z.object({
   scope: z.enum(["bms_pros", "business"]),
-  product: z.enum(["all", "black", "trade"]),
+  product: z.enum(["all", "black", "pink", "trade"]),
   businessName: z.string().trim().max(180).default(""),
   title: z.string().trim().min(3).max(200),
   content: z.string().trim().min(3).max(12000),
@@ -21,7 +21,7 @@ export const businessKnowledgeSchema = z.object({
 export type BusinessKnowledgeInput = z.infer<typeof businessKnowledgeSchema>;
 export const knowledgeSearchSchema = z.object({
   scope: z.enum(["bms_pros", "business"]),
-  product: z.enum(["all", "black", "trade"]).default("all"),
+  product: z.enum(["all", "black", "pink", "trade"]).default("all"),
   businessName: z.string().trim().max(180).default(""),
   branchName: z.string().trim().max(180).default(""),
   query: z.string().trim().max(300).default(""),
