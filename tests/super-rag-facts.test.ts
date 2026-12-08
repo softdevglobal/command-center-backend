@@ -12,6 +12,7 @@ const fact = (overrides: Partial<PlanFact> = {}): PlanFact => ({
 test("a price is spoken in plain words", () => {
   assert.equal(spokenPrice({ priceCents: 9900, billingPeriod: "month" }), "$99 AUD per month");
   assert.equal(spokenPrice({ priceCents: 12950, billingPeriod: "year" }), "$129.50 AUD per year");
+  assert.equal(spokenPrice({ priceCents: 2900, billingPeriod: "4weeks" }), "$29 AUD every 28 days");
   assert.equal(spokenPrice({ priceCents: 0, billingPeriod: "month" }), "free");
   assert.equal(spokenPrice({ priceCents: 5000, billingPeriod: "once" }), "$50 AUD one-off");
 });

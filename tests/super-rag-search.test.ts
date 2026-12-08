@@ -252,3 +252,23 @@ test("a saved question never holds an email or a long number", () => {
   assert.equal(redactQuestion("How much is plan 2"), "How much is plan 2");
   assert.equal(redactQuestion("x".repeat(500)).length, 200);
 });
+
+test("a question about another product is not answered from Trade text", async () => {
+  const trade: MatchedPassage[] = [{ knowledgeId: "t1", title: "subscription plan", content: "Starter: AU$29 per 28 days" }];
+  const seen: { product?: string } = {};
+  for (const query of ["how much is the black starter plan", "What does Pink cost?"]) {
+    const result = await searchSuperKnowledge({ product: "trade", query }, { repository: repo(trade, trade, seen), embedQuery, settings: enabled });
+    assert.equal(result.status, "NO_MATCH", query);
+    assert.deepEqual(result.passages, []);
+    assert.match(result.message, /different product/);
+  }
+  assert.equal(seen.product, undefined, "the database is not even searched");
+});
+
+test("a question that names Trade, or no product, is searched as usual", async () => {
+  const trade: MatchedPassage[] = [{ knowledgeId: "t1", title: "subscription plan", content: "Starter: AU$29 per 28 days" }];
+  for (const query of ["how much is the trade starter plan", "compare Trade with Black pricing", "how much is the starter plan"]) {
+    const result = await searchSuperKnowledge({ product: "trade", query }, { repository: repo(trade, trade), embedQuery, settings: enabled });
+    assert.equal(result.status, "FOUND", query);
+  }
+});

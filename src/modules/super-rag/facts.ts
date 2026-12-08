@@ -12,7 +12,7 @@ export const planFactSchema = z.object({
   name: z.string().trim().min(1).max(80),
   priceCents: z.number().int().min(0).max(10_000_000),
   currency: z.literal("AUD").default("AUD"),
-  billingPeriod: z.enum(["week", "month", "year", "once"]).default("month"),
+  billingPeriod: z.enum(["week", "4weeks", "month", "year", "once"]).default("month"),
   trialDays: z.number().int().min(0).max(365).nullable().default(null),
   includes: z.string().trim().max(1000).default(""),
   limits: z.string().trim().max(1000).default(""),
@@ -77,7 +77,7 @@ export type SpokenPlanFact = {
   plan: string; price: string; trialDays?: number; includes?: string; limits?: string; notes?: string; validUntil?: string;
 };
 
-const PERIOD_WORDS = { week: "per week", month: "per month", year: "per year", once: "one-off" } as const;
+const PERIOD_WORDS = { week: "per week", "4weeks": "every 28 days", month: "per month", year: "per year", once: "one-off" } as const;
 
 export function spokenPrice(fact: Pick<PlanFact, "priceCents" | "billingPeriod">): string {
   const dollars = fact.priceCents % 100 === 0 ? String(fact.priceCents / 100) : (fact.priceCents / 100).toFixed(2);

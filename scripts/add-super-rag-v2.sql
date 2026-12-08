@@ -88,7 +88,7 @@ create table if not exists public.super_plan_facts (
   updated_at timestamptz not null default now(),
   unique (product, plan_key),
   check (char_length(name) between 1 and 80 and char_length(includes) <= 1000 and char_length(limits) <= 1000 and char_length(notes) <= 1000),
-  check (billing_period in ('week', 'month', 'year', 'once')),
+  check (billing_period in ('week', '4weeks', 'month', 'year', 'once')),
   check (valid_to is null or valid_from is null or valid_to >= valid_from)
 );
 alter table public.super_plan_facts enable row level security;
