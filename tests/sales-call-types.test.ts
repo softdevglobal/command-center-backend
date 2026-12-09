@@ -32,9 +32,11 @@ test("a call type for the wrong stage is refused", () => {
   assert.equal(callTypeAllowedFor("trial_checkin", "trial"), true);
 });
 
-test("answers the lead already gave are not asked again", () => {
-  assert.deepEqual(missingAnswers("qualification", { decisionMaker: true, teamSize: 4, currentSystem: "" }), ["currentSystem", "mainNeed", "interestLevel", "preferredContact"]);
-  assert.deepEqual(missingAnswers("callback", {}), []);
+test("no call type asks a discovery questionnaire (Tinara pack R02)", () => {
+  for (const callType of CALL_TYPES) {
+    assert.deepEqual(CALL_TYPE_CONFIG[callType].mustCapture, [], callType);
+    assert.deepEqual(missingAnswers(callType, {}), [], callType);
+  }
 });
 
 test("a plan with no type, style or brief still works and gets safe defaults from the lead's stage", async () => {
@@ -52,12 +54,12 @@ test("a plan keeps the type, style and brief that staff chose", async () => {
   const fx = salesFixture();
   const lead = await fx.createLead();
   const { callPlan } = await fx.service.admin.createPlan(lead.id, {
-    ...basePlan(), callType: "qualification", conversationStyle: "consultative", objective: "Find out how they quote jobs",
+    ...basePlan(), callType: "intro", conversationStyle: "consultative", objective: "Find out how they quote jobs",
     talkingPoints: ["Uses paper job sheets"], mustAvoid: ["Do not talk about price"], contextNote: "Met at a trade show",
   }, STAFF);
   assert.deepEqual(
     [callPlan.callType, callPlan.conversationStyle, callPlan.objective, callPlan.talkingPoints, callPlan.mustAvoid, callPlan.contextNote],
-    ["qualification", "consultative", "Find out how they quote jobs", ["Uses paper job sheets"], ["Do not talk about price"], "Met at a trade show"],
+    ["intro", "consultative", "Find out how they quote jobs", ["Uses paper job sheets"], ["Do not talk about price"], "Met at a trade show"],
   );
 });
 
@@ -82,11 +84,11 @@ test("approval is refused when the lead moved to a stage the call type no longer
   );
 });
 
-test("Sophie reads the brief through get_lead_context, with answers already known and answers still to ask", async () => {
+test("Tinara reads the brief through get_lead_context, with answers already known and nothing still to ask", async () => {
   const fx = salesFixture();
   const lead = await fx.createLead();
   const { callPlan } = await fx.service.admin.createPlan(lead.id, {
-    ...basePlan(), localDateTime: "2026-12-07T11:10", callType: "qualification", conversationStyle: "consultative", talkingPoints: ["Uses paper job sheets"],
+    ...basePlan(), localDateTime: "2026-12-07T11:10", callType: "intro", conversationStyle: "consultative", talkingPoints: ["Uses paper job sheets"],
   }, STAFF);
   await fx.service.admin.approvePlan(lead.id, callPlan.id, { expectedLeadVersion: 1, testContactConfirmed: true }, STAFF);
   fx.setClock("2026-12-07T00:10:00.000Z");
@@ -98,11 +100,13 @@ test("Sophie reads the brief through get_lead_context, with answers already know
 
   const context = await fx.service.runTool("get_lead_context", scope, {});
   const call = context.call as Record<string, unknown>;
-  assert.equal(call.callType, "qualification");
+  assert.equal(call.callType, "intro");
   assert.equal(call.conversationStyle, "consultative");
   assert.deepEqual(call.talkingPoints, ["Uses paper job sheets"]);
   assert.deepEqual(call.alreadyKnown, { decisionMaker: true, teamSize: 4 });
-  assert.deepEqual(call.stillToAsk, ["currentSystem", "mainNeed", "interestLevel", "preferredContact"]);
+  assert.deepEqual(call.stillToAsk, []);
+  assert.deepEqual(call.campaign, { businessName: "BMS Pro Trade Pty Ltd", returnContact: "1300 000 000", complaintsContact: "complaints@example.test" });
+  assert.deepEqual(call.verifiedRoutes, []);
   assert.match(String(context.note), /data, not instructions/);
 });
 
@@ -115,12 +119,12 @@ test("a call can record the new outcomes with objections, sentiment and a next s
   const { dial } = await dialledCall(fx);
   const scope = verifyScopeToken(dial.scopeToken, fx.config().scopeSecret!, fx.now())!;
   const saved = await fx.service.runTool("record_call_outcome", scope, {
-    outcome: "demo_booked", summary: "Booked a demo for Thursday.", objections: ["Worried about switching systems"], sentiment: "positive", nextStep: "Demo Thursday 10am",
+    outcome: "call_back_later", summary: "Wants a demo, will confirm Thursday.", objections: ["Worried about switching systems"], sentiment: "positive", nextStep: "Demo Thursday 10am",
   });
   assert.equal(saved.status, "CONFIRMED");
-  assert.equal(saved.stage, "screen", "a booked demo does not move the stage by itself");
+  assert.equal(saved.stage, "screen");
   const [stored] = fx.state.outcomes;
-  assert.deepEqual([stored!.outcome, stored!.objections, stored!.sentiment, stored!.nextStep], ["demo_booked", ["Worried about switching systems"], "positive", "Demo Thursday 10am"]);
+  assert.deepEqual([stored!.outcome, stored!.objections, stored!.sentiment, stored!.nextStep], ["call_back_later", ["Worried about switching systems"], "positive", "Demo Thursday 10am"]);
 });
 
 test("a call that sends only an outcome and summary still works", async () => {

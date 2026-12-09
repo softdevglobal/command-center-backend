@@ -21,6 +21,12 @@ export const salesToolDescriptions: Record<SalesToolName, string> = {
   schedule_follow_up: "Only after the contact explicitly agrees: save a follow-up call at a local date and time (YYYY-MM-DDTHH:mm) in the lead's time zone, within calling hours, with the current lead version. Say it is booked only when the result is CONFIRMED.",
   suppress_contact: "Use immediately when the person asks not to be called again (opt_out) or says this is a wrong number (wrong_number). Stops every call to this number. Then thank them and end the call.",
   get_plan_facts: "The exact price, billing period, trial length and limits of each approved BMS Pro Trade plan. Use this, not search_sales_knowledge, for any question about what a plan costs, how long the trial is or what a plan includes in numbers. Pass a plan name to narrow it, or none for all plans. Quote the figures exactly as returned and never add discounts. If it finds nothing, say you do not have it to hand and offer a follow-up from a person.",
+  request_human_handoff: "Use when the person wants to cancel, asks for a refund, wants to negotiate terms or a discount, asks to keep or port their phone number, or says a feature is not working. Pass the matching reason. It saves a request for a person to follow up. Offer nothing yourself; only after CONFIRMED tell the person a human will follow up.",
+  stop_recording: "Use once, immediately, when the person asks you to stop recording. It asks staff to remove this call's recording. Only after CONFIRMED say you will end the call and have asked the team to remove any recording, then end the call. Never say the recording is deleted.",
+  send_demo_link: "Only after the person agrees to receive the desktop demo link, and says text or email: send it to the number or address already on record. You never type an address. Say it was sent only when the result is CONFIRMED. If the result is UNAVAILABLE say a person will send it.",
+  offer_demo_slots: "Lists real open demo times, in the person's time zone, inside calling hours. Offer two. Never suggest a time that is not in the result. If UNAVAILABLE, do not offer times; offer a follow-up from a person.",
+  hold_demo_slot: "After the person picks one of the offered times, hold that slotId. A hold is not a booking. Say the time back and ask them to confirm.",
+  confirm_demo_booking: "Only after the person clearly agrees to the held time. Say the demo is booked only when the result is CONFIRMED. Then record the outcome demo_booked.",
   search_sales_knowledge: "Search approved BMS Pro Trade sales information: plans, prices, trial, features, integrations and common questions. Call it before answering ANY factual question about BMS Pro Trade, and write the question as a short, self-contained search with the product words (for example 'Trade plan price per month', not 'how much is it'). Answer only from the returned passages, in one or two short sentences. If the result is NO_MATCH, try once more with 2 to 4 keywords; if it is still empty, say you do not have that detail to hand and offer a follow-up from a person. A result marked low confidence is only a loose match: use it only if it clearly answers the question.",
 };
 
@@ -61,7 +67,7 @@ export function createSalesTradeMcpRouter(options: { service?: SalesService; con
       const service = options.service ?? (await import("../../modules/sales/default.js")).salesService;
       const scope = res.locals.salesScope as CallScope;
       server = new McpServer({ name: "bmspro-sales-trade", version: "1.0.0" });
-      for (const name of Object.keys(salesToolSchemas) as SalesToolName[]) {
+      for (const name of service.availableTools()) {
         server.registerTool(name, { description: salesToolDescriptions[name], inputSchema: salesToolSchemas[name] }, async (args: unknown) => {
           const result = await service.runTool(name, scope, args);
           // Tool name and result code only: never caller details, arguments or summaries.

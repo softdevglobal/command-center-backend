@@ -5,7 +5,7 @@ import { SalesError } from "../src/modules/sales/errors.js";
 import { normalizePhone, phoneHash } from "../src/modules/sales/phone.js";
 import { decideStageMove, SALES_STAGES } from "../src/modules/sales/stages.js";
 import { withinCallingHours, zonedLocalToUtc } from "../src/modules/sales/time.js";
-import { leadInput, salesFixture, STAFF, TENANT, TEST_PHONE } from "./helpers/sales-fixture.js";
+import { leadInput, recordDncr, salesFixture, STAFF, TENANT, TEST_PHONE } from "./helpers/sales-fixture.js";
 
 const rejectsWith = (code: string) => (error: unknown) => error instanceof SalesError && error.code === code;
 
@@ -107,10 +107,10 @@ test("the lead list pages with a cursor and shows the open call plan", async () 
   await assert.rejects(fx.service.admin.listLeads("not-a-cursor"), rejectsWith("INVALID_CURSOR"));
 });
 
-test("call plans accept evening times with one open plan and allowlisted approval", async () => {
+test("call plans accept in-window times with one open plan and allowlisted approval", async () => {
   const fx = salesFixture();
   const lead = await fx.createLead();
-  const plan = { requestKey: randomUUID(), expectedLeadVersion: 1, localDateTime: "2026-12-07T21:00", timezone: "Australia/Sydney", reason: "Test call" };
+  const plan = { requestKey: randomUUID(), expectedLeadVersion: 1, localDateTime: "2026-12-07T14:00", timezone: "Australia/Sydney", reason: "Test call" };
   await assert.rejects(fx.service.admin.createPlan(lead.id, { ...plan, timezone: "Australia/Perth" }, STAFF), rejectsWith("TIMEZONE_MISMATCH"));
   const created = await fx.service.admin.createPlan(lead.id, plan, STAFF);
   assert.equal(created.callPlan.state, "PENDING_REVIEW");
@@ -145,12 +145,16 @@ test("with calls to any number on, a super admin can approve a number that is no
   const created = await fx.service.admin.createPlan(lead.id, plan(lead.id), STAFF);
   await assert.rejects(approve(fx, lead.id, created.callPlan.id), rejectsWith("NO_TEST_NUMBERS"), "off by default");
   fx.setConfig({ anyNumber: true });
+  await assert.rejects(approve(fx, lead.id, created.callPlan.id), rejectsWith("NO_TEST_NUMBERS"), "the release hold keeps it off even with the switch on");
+  fx.setConfig({ releaseHold: false });
   assert.equal((await fx.service.admin.settings()).anyNumber, true);
+  await assert.rejects(approve(fx, lead.id, created.callPlan.id), rejectsWith("DNCR_EVIDENCE_MISSING"));
+  await recordDncr(fx, OTHER);
   const approved = await approve(fx, lead.id, created.callPlan.id);
   assert.equal(approved.callPlan.state, "APPROVED");
   assert.ok(fx.state.audit.some(entry => entry.action === "call_plan.approved" && entry.detail.numbers === "any"));
 
-  const optedOut = salesFixture({ testNumbers: new Set(), anyNumber: true });
+  const optedOut = salesFixture({ testNumbers: new Set(), anyNumber: true, releaseHold: false });
   await optedOut.repository.insertSuppression({ tenantId: TENANT, product: "trade", phoneHash: phoneHash(OTHER), reason: "opt_out" });
   const second = await optedOut.createLead({ phone: OTHER });
   const secondPlan = await optedOut.service.admin.createPlan(second.id, plan(second.id), STAFF);

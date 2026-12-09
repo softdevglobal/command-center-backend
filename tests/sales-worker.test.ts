@@ -52,7 +52,7 @@ test("an approved plan is dialled once, with a token bound to its lead, plan and
 
 test("with calls to any number on, the worker dials an approved number that is not on the test list, and still checks the other rules", async () => {
   const OTHER = "+61498765432";
-  const fx = salesFixture({ testNumbers: new Set(), anyNumber: true });
+  const fx = salesFixture({ testNumbers: new Set(), anyNumber: true, releaseHold: false });
   const { plan } = await approvedPlan(fx, { phone: OTHER });
   const bridge = fakeBridge();
   assert.equal((await fx.service.worker.processDueCallPlans(bridge)).dialled, 1);
@@ -60,7 +60,7 @@ test("with calls to any number on, the worker dials an approved number that is n
   assert.equal(fx.state.plans.get(plan.id)!.state, "ANSWERED");
 
   // Turning it off again stops plans that were approved under it.
-  const off = salesFixture({ testNumbers: new Set(), anyNumber: true });
+  const off = salesFixture({ testNumbers: new Set(), anyNumber: true, releaseHold: false });
   const second = await approvedPlan(off, { phone: OTHER });
   off.setConfig({ anyNumber: false });
   const offBridge = fakeBridge();
@@ -69,7 +69,7 @@ test("with calls to any number on, the worker dials an approved number that is n
   assert.equal(off.state.plans.get(second.plan.id)!.resultCode, "NOT_ALLOWLISTED");
 
   // An opt-out still stops the call.
-  const optedOut = salesFixture({ testNumbers: new Set(), anyNumber: true });
+  const optedOut = salesFixture({ testNumbers: new Set(), anyNumber: true, releaseHold: false });
   const third = await approvedPlan(optedOut, { phone: OTHER });
   await optedOut.repository.insertSuppression({ tenantId: TENANT, product: "trade", phoneHash: phoneHash(OTHER), reason: "opt_out" });
   const optedOutBridge = fakeBridge();

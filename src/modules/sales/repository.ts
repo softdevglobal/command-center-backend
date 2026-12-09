@@ -4,7 +4,7 @@ import { isCallType, isConversationStyle } from "./call-types.js";
 import type { SalesStage } from "./stages.js";
 import { CALL_SENTIMENTS, type CallSentiment } from "./types.js";
 import type {
-  AuditRecord, CallOutcomeRecord, CallPlanRecord, ContactChannel, InboxEventRecord, LeadPatch, LeadRecord,
+  ActionRecord, AuditRecord, HandoffRecord, MetricsFacts, SignoffArea, SignoffRecord, StopRecord, CallOutcomeRecord, CallPlanRecord, ContactChannel, DemoEventRecord, DemoLinkRecord, DemoLinkState, DncrCheckRecord, InboxEventRecord, LeadPatch, LeadRecord,
   PermissionStatus, PlanPatch, PlanState, SettingsRecord, StageEventRecord, TaskPatch, TaskRecord, TaskStatus, Timeline,
 } from "./types.js";
 
@@ -42,6 +42,41 @@ export interface SalesRepository {
   getPermissionStatus(leadId: string, channel: ContactChannel): Promise<PermissionStatus>;
   insertSuppression(input: { tenantId: string; product: "trade"; phoneHash: string; reason: "opt_out" | "wrong_number" | "staff" }): Promise<void>;
   isSuppressed(tenantId: string, product: "trade", phoneHash: string): Promise<boolean>;
+  /** Changes whenever a suppression is added. Read at approval and again at dispatch, and kept as evidence of what was checked. */
+  suppressionVersion(tenantId: string, product: "trade"): Promise<string>;
+
+  insertDncrCheck(check: DncrCheckRecord): Promise<void>;
+  /** The newest Do Not Call Register check for the number, or null. */
+  latestDncrCheck(tenantId: string, phoneHash: string): Promise<DncrCheckRecord | null>;
+
+  /** Saves the action, or moves an existing one to a new state. The action id never changes. */
+  upsertAction(action: ActionRecord): Promise<void>;
+  getAction(tenantId: string, actionId: string): Promise<ActionRecord | null>;
+  /** Actions of one type in the given states, oldest update first. `updatedBefore` finds stale ones, such as expired holds. */
+  listActions(tenantId: string, query: { type: ActionRecord["type"]; states: readonly ActionRecord["state"][]; leadId?: string; updatedBefore?: string; limit: number }): Promise<ActionRecord[]>;
+
+  getHandoff(tenantId: string, leadId: string): Promise<HandoffRecord | null>;
+  /** Saves the state only if the stored state is still `expectedFrom` (null: no row yet). False when it changed meanwhile. */
+  saveHandoff(record: HandoffRecord, expectedFrom: HandoffRecord["state"] | null): Promise<boolean>;
+
+  metricsFacts(tenantId: string, from: string, to: string): Promise<MetricsFacts>;
+  insertStop(stop: StopRecord): Promise<void>;
+  /** Open stops first (newest first), then cleared ones. */
+  listStops(tenantId: string, query: { openOnly: boolean; limit: number }): Promise<StopRecord[]>;
+  /** False when the stop was not open. */
+  clearStop(tenantId: string, id: string, by: string, reason: string, at: string): Promise<boolean>;
+  /** One current sign-off per area; a new one replaces the old. */
+  saveSignoff(tenantId: string, signoff: SignoffRecord): Promise<void>;
+  listSignoffs(tenantId: string): Promise<SignoffRecord[]>;
+
+  /** Returns the stored link. A second link for the same call and channel returns the first unchanged. */
+  insertDemoLink(link: DemoLinkRecord): Promise<DemoLinkRecord>;
+  getDemoLink(tenantId: string, id: string): Promise<DemoLinkRecord | null>;
+  updateDemoLink(tenantId: string, id: string, patch: { state: DemoLinkState; updatedAt: string }): Promise<void>;
+  listDemoLinks(tenantId: string, leadId: string): Promise<DemoLinkRecord[]>;
+  /** False when the event id was already received. */
+  insertDemoEvent(event: DemoEventRecord): Promise<boolean>;
+  listDemoEvents(tenantId: string, leadId: string): Promise<DemoEventRecord[]>;
 
   /** Returns the stored task. A repeated dedupe key returns the existing task unchanged. */
   insertTask(task: TaskRecord): Promise<TaskRecord>;
@@ -163,6 +198,13 @@ function toInboxEvent(row: Row): InboxEventRecord {
 
 function fail(what: string): never {
   throw new Error(`Sales storage failed: ${what}. Check that scripts/add-sales-agent.sql has been applied.`);
+}
+
+function demoLinkRow(row: Row): DemoLinkRecord {
+  return {
+    id: str(row.id), tenantId: str(row.tenant_id), leadId: str(row.lead_id), callId: str(row.call_id), channel: str(row.channel) as DemoLinkRecord["channel"],
+    recipientHash: str(row.recipient_hash), state: str(row.state) as DemoLinkState, expiresAt: str(row.expires_at), createdAt: str(row.created_at), updatedAt: str(row.updated_at),
+  };
 }
 
 export function createSupabaseSalesRepository(client: () => SupabaseClient = database): SalesRepository {
@@ -322,6 +364,187 @@ export function createSupabaseSalesRepository(client: () => SupabaseClient = dat
       const result = await client().from("sales_suppressions").select("id").eq("tenant_id", tenantId).eq("product", product).eq("phone_hash", phoneHash).maybeSingle();
       if (result.error) fail("read suppression");
       return Boolean(result.data);
+    },
+
+    async suppressionVersion(tenantId, product) {
+      const result = await client().from("sales_suppressions").select("created_at", { count: "exact" }).eq("tenant_id", tenantId).eq("product", product)
+        .order("created_at", { ascending: false }).limit(1);
+      if (result.error) fail("read suppression version");
+      const latest = ((result.data ?? []) as Row[])[0];
+      return `${result.count ?? 0}:${str(latest?.created_at)}`;
+    },
+
+    async insertDncrCheck(check) {
+      const result = await client().from("sales_dncr_checks").insert({
+        id: check.id, tenant_id: check.tenantId, phone_hash: check.phoneHash, result: check.result, reference: check.reference,
+        checked_at: check.checkedAt, recorded_by: check.recordedBy, created_at: check.createdAt,
+      });
+      if (result.error) fail("save Do Not Call Register check");
+    },
+    async latestDncrCheck(tenantId, phoneHash) {
+      const result = await client().from("sales_dncr_checks").select("*").eq("tenant_id", tenantId).eq("phone_hash", phoneHash)
+        .order("checked_at", { ascending: false }).limit(1);
+      if (result.error) fail("read Do Not Call Register check");
+      const row = ((result.data ?? []) as Row[])[0];
+      return row ? {
+        id: str(row.id), tenantId: str(row.tenant_id), phoneHash: str(row.phone_hash), result: str(row.result) as DncrCheckRecord["result"],
+        reference: str(row.reference), checkedAt: str(row.checked_at), recordedBy: str(row.recorded_by), createdAt: str(row.created_at),
+      } : null;
+    },
+
+    async upsertAction(action) {
+      const result = await client().from("sales_actions").upsert({
+        action_id: action.actionId, tenant_id: action.tenantId, lead_id: action.leadId, type: action.type, state: action.state,
+        correlation_id: action.correlationId, code: action.code, created_at: action.createdAt, updated_at: action.updatedAt,
+      }, { onConflict: "action_id" });
+      if (result.error) fail("save action");
+    },
+    async getAction(tenantId, actionId) {
+      const result = await client().from("sales_actions").select("*").eq("tenant_id", tenantId).eq("action_id", actionId).maybeSingle();
+      if (result.error) fail("read action");
+      const row = result.data as Row | null;
+      return row ? {
+        actionId: str(row.action_id), tenantId: str(row.tenant_id), leadId: str(row.lead_id), type: str(row.type) as ActionRecord["type"],
+        state: str(row.state) as ActionRecord["state"], correlationId: str(row.correlation_id), code: strOrNull(row.code),
+        createdAt: str(row.created_at), updatedAt: str(row.updated_at),
+      } : null;
+    },
+
+    async listActions(tenantId, query) {
+      let request = client().from("sales_actions").select("*").eq("tenant_id", tenantId).eq("type", query.type).in("state", [...query.states]);
+      if (query.leadId) request = request.eq("lead_id", query.leadId);
+      if (query.updatedBefore) request = request.lt("updated_at", query.updatedBefore);
+      const result = await request.order("updated_at", { ascending: true }).limit(query.limit);
+      if (result.error) fail("list actions");
+      return ((result.data ?? []) as Row[]).map(row => ({
+        actionId: str(row.action_id), tenantId: str(row.tenant_id), leadId: str(row.lead_id), type: str(row.type) as ActionRecord["type"],
+        state: str(row.state) as ActionRecord["state"], correlationId: str(row.correlation_id), code: strOrNull(row.code),
+        createdAt: str(row.created_at), updatedAt: str(row.updated_at),
+      }));
+    },
+
+    async getHandoff(tenantId, leadId) {
+      const result = await client().from("sales_handoffs").select("*").eq("tenant_id", tenantId).eq("lead_id", leadId).maybeSingle();
+      if (result.error) fail("read handoff state");
+      const row = result.data as Row | null;
+      return row ? { leadId: str(row.lead_id), tenantId: str(row.tenant_id), state: str(row.state) as HandoffRecord["state"], updatedBy: str(row.updated_by), updatedAt: str(row.updated_at) } : null;
+    },
+    async saveHandoff(record, expectedFrom) {
+      const values = { lead_id: record.leadId, tenant_id: record.tenantId, state: record.state, updated_by: record.updatedBy, updated_at: record.updatedAt };
+      if (expectedFrom === null) {
+        const result = await client().from("sales_handoffs").insert(values);
+        if (result.error) { if (result.error.code === "23505") return false; fail("save handoff state"); }
+        return true;
+      }
+      const result = await client().from("sales_handoffs").update(values).eq("tenant_id", record.tenantId).eq("lead_id", record.leadId).eq("state", expectedFrom).select("lead_id");
+      if (result.error) fail("save handoff state");
+      return (result.data ?? []).length > 0;
+    },
+
+    async metricsFacts(tenantId, from, to) {
+      const db = client();
+      const count = async (table: string, apply: (query: any) => any): Promise<number> => {
+        const result = await apply(db.from(table).select("*", { count: "exact", head: true }).eq("tenant_id", tenantId));
+        if (result.error) fail("read the funnel");
+        return result.count ?? 0;
+      };
+      const countBy = async (table: string, column: string, apply: (query: any) => any): Promise<Record<string, number>> => {
+        const result = await apply(db.from(table).select(column).eq("tenant_id", tenantId).limit(50_000));
+        if (result.error) fail("read the funnel");
+        const out: Record<string, number> = {};
+        for (const row of (result.data ?? []) as Row[]) { const key = str(row[column]); out[key] = (out[key] ?? 0) + 1; }
+        return out;
+      };
+      const planCount = (state: string) => count("sales_outbound_call_plans", q => q.eq("state", state).gte("updated_at", from).lt("updated_at", to));
+      const actionCount = (type: string, states: string[]) => count("sales_actions", q => q.eq("type", type).in("state", states).gte("updated_at", from).lt("updated_at", to));
+      const [answeredCalls, noAnswerCalls, failedCalls, outcomes, demoEvents, rejectedDemoEvents, demoBookingsConfirmed, optOuts, failedLinks, unknownActions, handoffs] = await Promise.all([
+        planCount("ANSWERED"), planCount("NO_ANSWER"), planCount("FAILED"),
+        countBy("sales_call_outcomes", "outcome", q => q.gte("created_at", from).lt("created_at", to)),
+        countBy("sales_demo_events", "type", q => q.eq("status", "processed").gte("occurred_at", from).lt("occurred_at", to)),
+        count("sales_demo_events", q => q.eq("status", "rejected").gte("occurred_at", from).lt("occurred_at", to)),
+        actionCount("demo_booking", ["confirmed"]),
+        count("sales_audit_events", q => q.eq("action", "contact.suppressed").gte("created_at", from).lt("created_at", to)),
+        actionCount("demo_link", ["failed", "unknown"]),
+        count("sales_actions", q => q.eq("state", "unknown")),
+        countBy("sales_handoffs", "state", q => q),
+      ]);
+      return { answeredCalls, noAnswerCalls, failedCalls, outcomes, demoEvents, rejectedDemoEvents, demoBookingsConfirmed, optOuts, failedLinks, unknownActions, duplicateActions: 0, handoffs };
+    },
+    async insertStop(stop) {
+      const result = await client().from("sales_stops").insert({ id: stop.id, tenant_id: stop.tenantId, code: stop.code, detail: stop.detail, raised_by: stop.raisedBy, raised_at: stop.raisedAt });
+      if (result.error) fail("save stop");
+    },
+    async listStops(tenantId, query) {
+      let request = client().from("sales_stops").select("*").eq("tenant_id", tenantId);
+      if (query.openOnly) request = request.is("cleared_at", null);
+      const result = await request.order("raised_at", { ascending: false }).limit(query.limit);
+      if (result.error) fail("list stops");
+      return ((result.data ?? []) as Row[]).map(row => ({
+        id: str(row.id), tenantId: str(row.tenant_id), code: str(row.code) as StopRecord["code"], detail: str(row.detail), raisedBy: str(row.raised_by), raisedAt: str(row.raised_at),
+        clearedBy: strOrNull(row.cleared_by), clearedReason: strOrNull(row.cleared_reason), clearedAt: strOrNull(row.cleared_at),
+      }));
+    },
+    async clearStop(tenantId, id, by, reason, at) {
+      const result = await client().from("sales_stops").update({ cleared_by: by, cleared_reason: reason, cleared_at: at }).eq("tenant_id", tenantId).eq("id", id).is("cleared_at", null).select("id");
+      if (result.error) fail("clear stop");
+      return (result.data ?? []).length > 0;
+    },
+    async saveSignoff(tenantId, signoff) {
+      const result = await client().from("sales_signoffs").upsert({ tenant_id: tenantId, area: signoff.area, signed_by: signoff.signedBy, evidence_ref: signoff.evidenceRef, signed_at: signoff.signedAt }, { onConflict: "tenant_id,area" });
+      if (result.error) fail("save sign-off");
+    },
+    async listSignoffs(tenantId) {
+      const result = await client().from("sales_signoffs").select("*").eq("tenant_id", tenantId);
+      if (result.error) fail("list sign-offs");
+      return ((result.data ?? []) as Row[]).map(row => ({ area: str(row.area) as SignoffArea, signedBy: str(row.signed_by), evidenceRef: str(row.evidence_ref), signedAt: str(row.signed_at) }));
+    },
+
+    async insertDemoLink(link) {
+      const result = await client().from("sales_demo_links").insert({
+        id: link.id, tenant_id: link.tenantId, lead_id: link.leadId, call_id: link.callId, channel: link.channel, recipient_hash: link.recipientHash,
+        state: link.state, expires_at: link.expiresAt, created_at: link.createdAt, updated_at: link.updatedAt,
+      });
+      if (result.error) {
+        if (result.error.code !== "23505") fail("save demo link");
+        const existing = await client().from("sales_demo_links").select("*").eq("tenant_id", link.tenantId).eq("call_id", link.callId).eq("channel", link.channel).maybeSingle();
+        if (existing.error || !existing.data) fail("read demo link");
+        return demoLinkRow(existing.data as Row);
+      }
+      return link;
+    },
+    async getDemoLink(tenantId, id) {
+      const result = await client().from("sales_demo_links").select("*").eq("tenant_id", tenantId).eq("id", id).maybeSingle();
+      if (result.error) fail("read demo link");
+      return result.data ? demoLinkRow(result.data as Row) : null;
+    },
+    async updateDemoLink(tenantId, id, patch) {
+      const result = await client().from("sales_demo_links").update({ state: patch.state, updated_at: patch.updatedAt }).eq("tenant_id", tenantId).eq("id", id);
+      if (result.error) fail("update demo link");
+    },
+    async listDemoLinks(tenantId, leadId) {
+      const result = await client().from("sales_demo_links").select("*").eq("tenant_id", tenantId).eq("lead_id", leadId).order("created_at", { ascending: false }).limit(50);
+      if (result.error) fail("list demo links");
+      return ((result.data ?? []) as Row[]).map(demoLinkRow);
+    },
+    async insertDemoEvent(event) {
+      const result = await client().from("sales_demo_events").insert({
+        event_id: event.eventId, tenant_id: event.tenantId, lead_id: event.leadId, link_id: event.linkId, type: event.type, task: event.task,
+        device: event.device, status: event.status, code: event.code, occurred_at: event.occurredAt, received_at: event.receivedAt,
+      });
+      if (result.error) {
+        if (result.error.code === "23505") return false;
+        fail("save demo event");
+      }
+      return true;
+    },
+    async listDemoEvents(tenantId, leadId) {
+      const result = await client().from("sales_demo_events").select("*").eq("tenant_id", tenantId).eq("lead_id", leadId).order("occurred_at", { ascending: false }).limit(100);
+      if (result.error) fail("list demo events");
+      return ((result.data ?? []) as Row[]).map(row => ({
+        eventId: str(row.event_id), tenantId: str(row.tenant_id), leadId: strOrNull(row.lead_id), linkId: strOrNull(row.link_id),
+        type: str(row.type) as DemoEventRecord["type"], task: strOrNull(row.task), device: strOrNull(row.device),
+        status: str(row.status) as DemoEventRecord["status"], code: strOrNull(row.code), occurredAt: str(row.occurred_at), receivedAt: str(row.received_at),
+      }));
     },
 
     async insertTask(task) {

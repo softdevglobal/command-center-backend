@@ -23,3 +23,17 @@ export function isAustralianDiallable(phone: string): boolean {
 export function phoneHash(phone: string): string {
   return createHash("sha256").update(`bmspro-sales-suppression:v1:${phone}`).digest("hex");
 }
+
+/** Lower-cases and trims an email address. Returns null when it is not plausibly an address. */
+export function normalizeEmail(raw: string): string | null {
+  const value = raw.trim().toLowerCase();
+  return /^[^\s@,<>"']{1,64}@[a-z0-9.-]{1,190}\.[a-z]{2,24}$/.test(value) ? value : null;
+}
+
+/**
+ * Same idea as phoneHash, for an email address, so a "stop" sent by email also survives lead deletion without keeping the
+ * address. It is stored in the same suppressions table, under its own hash prefix, so a phone and an email never collide.
+ */
+export function emailHash(email: string): string {
+  return createHash("sha256").update(`bmspro-sales-suppression:v1:email:${email}`).digest("hex");
+}

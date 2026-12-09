@@ -1,7 +1,7 @@
 import type { SalesRepository } from "../../src/modules/sales/repository.js";
 import type { SalesStage } from "../../src/modules/sales/stages.js";
 import type {
-  AuditRecord, CallOutcomeRecord, CallPlanRecord, InboxEventRecord, LeadRecord, PermissionStatus, StageEventRecord, TaskRecord,
+  ActionRecord, AuditRecord, HandoffRecord, MetricsFacts, SignoffRecord, StopRecord, CallOutcomeRecord, CallPlanRecord, DemoEventRecord, DemoLinkRecord, DncrCheckRecord, InboxEventRecord, LeadRecord, PermissionStatus, StageEventRecord, TaskRecord,
 } from "../../src/modules/sales/types.js";
 
 /** In-memory SalesRepository with the same rules as the SQL: versions, dedupe keys, one open plan, leases. */
@@ -12,6 +12,13 @@ export function createMemorySalesRepository(clock: () => Date = () => new Date()
   const outcomes: CallOutcomeRecord[] = [];
   const permissions = new Map<string, { status: PermissionStatus }>();
   const suppressions = new Set<string>();
+  const dncrChecks: DncrCheckRecord[] = [];
+  const actions = new Map<string, ActionRecord>();
+  const stops: StopRecord[] = [];
+  const signoffs = new Map<string, SignoffRecord>();
+  const handoffs = new Map<string, HandoffRecord>();
+  const demoLinks = new Map<string, DemoLinkRecord>();
+  const demoEvents = new Map<string, DemoEventRecord>();
   const tasks = new Map<string, TaskRecord>();
   const inbox = new Map<string, InboxEventRecord>();
   const audit: (AuditRecord & { id: string })[] = [];
@@ -90,6 +97,69 @@ export function createMemorySalesRepository(clock: () => Date = () => new Date()
     async getPermissionStatus(leadId, channel) { return permissions.get(`${leadId}:${channel}`)?.status ?? "unknown"; },
     async insertSuppression(input) { suppressions.add(`${input.tenantId}:${input.product}:${input.phoneHash}`); },
     async isSuppressed(tenantId, product, phoneHash) { return suppressions.has(`${tenantId}:${product}:${phoneHash}`); },
+    async suppressionVersion(tenantId, product) { return String([...suppressions].filter(key => key.startsWith(`${tenantId}:${product}:`)).length); },
+    async insertDncrCheck(check) { dncrChecks.push(copy(check)); },
+    async latestDncrCheck(tenantId, phoneHash) {
+      const rows = dncrChecks.filter(check => check.tenantId === tenantId && check.phoneHash === phoneHash).sort((a, b) => b.checkedAt.localeCompare(a.checkedAt));
+      return rows[0] ? copy(rows[0]) : null;
+    },
+    async upsertAction(action) { const existing = actions.get(action.actionId); actions.set(action.actionId, copy(existing ? { ...action, createdAt: existing.createdAt } : action)); },
+    async getAction(tenantId, actionId) { const action = actions.get(actionId); return action && action.tenantId === tenantId ? copy(action) : null; },
+
+    async listActions(tenantId, query) {
+      return [...actions.values()]
+        .filter(action => action.tenantId === tenantId && action.type === query.type && query.states.includes(action.state)
+          && (!query.leadId || action.leadId === query.leadId) && (!query.updatedBefore || action.updatedAt < query.updatedBefore))
+        .sort((a, b) => a.updatedAt.localeCompare(b.updatedAt)).slice(0, query.limit).map(copy);
+    },
+    async getHandoff(tenantId, leadId) { const row = handoffs.get(leadId); return row && row.tenantId === tenantId ? copy(row) : null; },
+    async saveHandoff(record, expectedFrom) {
+      const existing = handoffs.get(record.leadId);
+      if ((existing?.state ?? null) !== expectedFrom) return false;
+      handoffs.set(record.leadId, copy(record));
+      return true;
+    },
+    async metricsFacts(tenantId, from, to) {
+      const inRange = (at: string) => at >= from && at < to;
+      const tally = <T>(rows: T[], key: (row: T) => string) => rows.reduce<Record<string, number>>((out, row) => { const k = key(row); out[k] = (out[k] ?? 0) + 1; return out; }, {});
+      const mine = [...plans.values()].filter(plan => plan.tenantId === tenantId && inRange(plan.updatedAt));
+      const acts = [...actions.values()].filter(action => action.tenantId === tenantId);
+      const events = [...demoEvents.values()].filter(event => event.tenantId === tenantId && inRange(event.occurredAt));
+      const facts: MetricsFacts = {
+        answeredCalls: mine.filter(plan => plan.state === "ANSWERED").length, noAnswerCalls: mine.filter(plan => plan.state === "NO_ANSWER").length, failedCalls: mine.filter(plan => plan.state === "FAILED").length,
+        outcomes: tally(outcomes.filter(outcome => outcome.tenantId === tenantId && inRange(outcome.createdAt)), outcome => outcome.outcome),
+        demoEvents: tally(events.filter(event => event.status === "processed"), event => event.type), rejectedDemoEvents: events.filter(event => event.status === "rejected").length,
+        demoBookingsConfirmed: acts.filter(action => action.type === "demo_booking" && action.state === "confirmed" && inRange(action.updatedAt)).length,
+        optOuts: audit.filter(entry => entry.tenantId === tenantId && entry.action === "contact.suppressed" && inRange(entry.createdAt)).length,
+        failedLinks: acts.filter(action => action.type === "demo_link" && (action.state === "failed" || action.state === "unknown") && inRange(action.updatedAt)).length,
+        unknownActions: acts.filter(action => action.state === "unknown").length, duplicateActions: 0,
+        handoffs: tally([...handoffs.values()].filter(row => row.tenantId === tenantId), row => row.state),
+      };
+      return facts;
+    },
+    async insertStop(stop) { stops.push(copy(stop)); },
+    async listStops(tenantId, query) {
+      return stops.filter(stop => stop.tenantId === tenantId && (!query.openOnly || stop.clearedAt === null)).sort((a, b) => b.raisedAt.localeCompare(a.raisedAt)).slice(0, query.limit).map(copy);
+    },
+    async clearStop(tenantId, id, by, reason, at) {
+      const stop = stops.find(item => item.tenantId === tenantId && item.id === id && item.clearedAt === null);
+      if (!stop) return false;
+      Object.assign(stop, { clearedBy: by, clearedReason: reason, clearedAt: at });
+      return true;
+    },
+    async saveSignoff(tenantId, signoff) { signoffs.set(`${tenantId}:${signoff.area}`, copy(signoff)); },
+    async listSignoffs(tenantId) { return [...signoffs.entries()].filter(([key]) => key.startsWith(`${tenantId}:`)).map(([, row]) => copy(row)); },
+    async insertDemoLink(link) {
+      const existing = [...demoLinks.values()].find(other => other.tenantId === link.tenantId && other.callId === link.callId && other.channel === link.channel);
+      if (existing) return copy(existing);
+      demoLinks.set(link.id, copy(link));
+      return copy(link);
+    },
+    async getDemoLink(tenantId, id) { const link = demoLinks.get(id); return link && link.tenantId === tenantId ? copy(link) : null; },
+    async updateDemoLink(tenantId, id, patch) { const link = demoLinks.get(id); if (link && link.tenantId === tenantId) demoLinks.set(id, { ...link, state: patch.state, updatedAt: patch.updatedAt }); },
+    async listDemoLinks(tenantId, leadId) { return [...demoLinks.values()].filter(link => link.tenantId === tenantId && link.leadId === leadId).map(copy); },
+    async insertDemoEvent(event) { if (demoEvents.has(event.eventId)) return false; demoEvents.set(event.eventId, copy(event)); return true; },
+    async listDemoEvents(tenantId, leadId) { return [...demoEvents.values()].filter(event => event.tenantId === tenantId && event.leadId === leadId).map(copy); },
 
     async insertTask(task) {
       const existing = [...tasks.values()].find(other => other.dedupeKey === task.dedupeKey);
@@ -149,5 +219,5 @@ export function createMemorySalesRepository(clock: () => Date = () => new Date()
     async getSettings() { return { ...settings }; },
     async setPaused(paused, actorId, at) { settings = { paused, updatedBy: actorId, updatedAt: at }; return { ...settings }; },
   };
-  return { repository, state: { leads, plans, stageEvents, outcomes, permissions, suppressions, tasks, inbox, audit } };
+  return { repository, state: { dncrChecks, actions, leads, plans, stageEvents, outcomes, permissions, suppressions, tasks, inbox, audit } };
 }

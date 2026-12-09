@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
 import type { Express } from "express";
 import type { DialRequest, DialResult, SalesBridgeClient } from "../../src/modules/sales/bridge-client.js";
+import { phoneHash } from "../../src/modules/sales/phone.js";
 import type { SalesConfig } from "../../src/modules/sales/config.js";
+import { parseHolidays } from "../../src/modules/sales/call-gates.js";
 import type { ReminderDelivery, ReminderMail } from "../../src/modules/sales/reminder-mail.js";
-import { createSalesService } from "../../src/modules/sales/service.js";
+import { createSalesService, type SalesDependencies } from "../../src/modules/sales/service.js";
 import type { Actor } from "../../src/modules/sales/types.js";
 import { createMemorySalesRepository } from "./memory-sales-repository.js";
 
@@ -20,12 +22,14 @@ export function testConfig(overrides: Partial<SalesConfig> = {}): SalesConfig {
     testNumbers: new Set([TEST_PHONE]), anyNumber: false, blockedDates: new Set(),
     scopeSecret: "scope-secret-for-tests-only-0123456789abcdef", controlSecret: "control-secret-for-tests-only-0123456789ab",
     bridgeUrl: "https://bridge.example.test", eventsEnabled: true, eventsSecret: "events-secret-for-tests-only-0123456789abc",
-    reminderEmails: [], tradeSalesUrl: "https://trade.example.test/dashboard/sales",
+    reminderEmails: [], windowMode: "pilot", holidays: parseHolidays("", "2026,2027"), maxCallsPerLead: 3, capWindowDays: 7, maxCallsPerLeadPerDay: 1, dncrMaxAgeDays: 30, releaseHold: true, releaseAuthRef: null, recordingMode: "off", recordingApprovalRef: null, campaign: { businessName: "BMS Pro Trade Pty Ltd", returnContact: "1300 000 000", complaintsContact: "complaints@example.test" }, verifiedRoutes: new Set(), tradeSalesUrl: "https://trade.example.test/dashboard/sales",
+    demoLinksEnabled: true, demoLinkSecret: "demo-link-secret-for-tests-only-0123456789ab", demoBaseUrl: "https://demo.example.test/start",
+    demoLinkTtlHours: 72, demoEventsEnabled: true, demoEventsSecret: "demo-events-secret-for-tests-only-0123456789", calendarProvider: "fake", demoHoldMinutes: 10, provisionEnabled: true, provisionResolvedSecret: "provision-secret-for-tests-only-0123456789a",
     ...overrides,
   };
 }
 
-export function salesFixture(overrides: Partial<SalesConfig> = {}, start = MONDAY_MORNING) {
+export function salesFixture(overrides: Partial<SalesConfig> = {}, start = MONDAY_MORNING, extra: Pick<SalesDependencies, "calendar" | "messageSender"> = {}) {
   let clock = new Date(start);
   let config = testConfig(overrides);
   const memory = createMemorySalesRepository(() => clock);
@@ -37,6 +41,7 @@ export function salesFixture(overrides: Partial<SalesConfig> = {}, start = MONDA
     repository: memory.repository, config: () => config, now: () => clock, newId: randomUUID,
     planFacts: async plan => plan ? planFactsList.filter(fact => fact.plan.toLowerCase().includes(plan.toLowerCase())) : planFactsList,
     searchKnowledge: async query => { searches.push(query); return { status: "FOUND", passages: [{ title: "Trade plans", text: "Approved plan text." }], message: "Use only these." }; },
+    ...extra,
     reminderMailer: async mail => { mails.push(mail); return mailer.next.shift() ?? { status: "accepted" }; },
   });
   return {
@@ -73,12 +78,19 @@ export function fakeBridge(): FakeBridge {
   return bridge;
 }
 
+/** Saves a Do Not Call Register check for a number, as a person would after washing it. */
+export async function recordDncr(fx: ReturnType<typeof salesFixture>, phone: string, result: "not_registered" | "registered" | "exempt" = "not_registered", checkedAt = fx.now().toISOString()) {
+  await fx.repository.insertDncrCheck({ id: randomUUID(), tenantId: TENANT, phoneHash: phoneHash(phone), result, reference: "test wash", checkedAt, recordedBy: STAFF.id, createdAt: checkedAt });
+}
+
 /** Creates a lead and an approved plan due at 11:10 Sydney, then moves the clock to 11:10. */
 export async function approvedPlan(fx: ReturnType<typeof salesFixture>, lead: Record<string, unknown> = {}) {
   const created = await fx.createLead(lead);
   const { callPlan } = await fx.service.admin.createPlan(created.id, {
     requestKey: randomUUID(), expectedLeadVersion: created.version, localDateTime: "2026-12-07T11:10", timezone: "Australia/Sydney", reason: "Test call",
   }, STAFF);
+  // A number that is not a test number needs a Do Not Call Register check on record before it can be approved.
+  if (!fx.config().testNumbers.has(created.phone)) await recordDncr(fx, created.phone);
   await fx.service.admin.approvePlan(created.id, callPlan.id, { expectedLeadVersion: created.version, testContactConfirmed: true }, STAFF);
   fx.setClock("2026-12-07T00:10:00.000Z");
   return { lead: created, plan: callPlan };
