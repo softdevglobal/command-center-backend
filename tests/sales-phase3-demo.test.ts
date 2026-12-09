@@ -281,3 +281,20 @@ test("the demo events route is off by default and uses its own secret", async ()
   } finally { await server.close(); }
   assert.notEqual(c.fx.config().eventsSecret, c.fx.config().demoEventsSecret);
 });
+
+test("every demo screen's task is accepted as a completed demo, and an unknown task is refused", async () => {
+  for (const task of ["draft_reply", "follow_up_task", "invoice_reminder", "reschedule_job", "overflow_callback"]) {
+    const c = await call();
+    const token = await sentLink(c);
+    const server = await eventsServer(c);
+    try {
+      const secret = c.fx.config().demoEventsSecret!;
+      const now = c.fx.now();
+      await post(server.url, secret, base(`evt-open-${task}`, "demo.link_opened", token, now, { recipientRef: emailHash("contact@example.test") }), now);
+      assert.equal((await post(server.url, secret, base(`evt-bad-${task}`, "demo.task_completed", token, now, { task: "pay_invoice", device: "desktop" }), now)).status, 400, "an unknown task is refused");
+      const done = await post(server.url, secret, base(`evt-done-${task}`, "demo.task_completed", token, now, { task, device: "desktop" }), now);
+      assert.equal(done.status, 200, task);
+      assert.equal((await c.fx.repository.getLead(TENANT, c.lead.id))!.stage, "demo", task);
+    } finally { await server.close(); }
+  }
+});

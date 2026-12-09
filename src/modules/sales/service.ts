@@ -8,6 +8,7 @@ import {
 } from "./call-types.js";
 import type { SalesConfig } from "./config.js";
 import { createDemoLinkToken, demoLinkUrl, verifyDemoLinkToken } from "./demo-link.js";
+import { DEMO_ROUTES } from "./demo-routes.js";
 import { decideHandoffMove, HANDOFF_STATES, isConverted, stopsOutreach, type HandoffActor, type HandoffState } from "./handoff.js";
 import type { ProvisionRequest, ProvisionSender } from "./provision.js";
 import { noCalendar, type DemoCalendar } from "./demo-calendar.js";
@@ -142,7 +143,8 @@ export const salesToolSchemas = {
   get_plan_facts: z.object({ plan: z.string().trim().min(1).max(60).optional() }).strict(),
   request_human_handoff: z.object({ reason: z.enum(HANDOFF_REASONS) }).strict(),
   stop_recording: z.object({}).strict(),
-  send_demo_link: z.object({ channel: z.enum(["sms", "email"]), contactAgreed: z.literal(true) }).strict(),
+  /** `route` is the demo route that matches what the person said, so the link opens that screen. Used only if that route is verified. */
+  send_demo_link: z.object({ channel: z.enum(["sms", "email"]), contactAgreed: z.literal(true), route: z.enum(DEMO_ROUTES).optional() }).strict(),
   offer_demo_slots: z.object({}).strict(),
   hold_demo_slot: z.object({ slotId: z.string().trim().min(1).max(120) }).strict(),
   confirm_demo_booking: z.object({ contactAgreed: z.literal(true) }).strict(),
@@ -163,7 +165,8 @@ const productEventSchema = z.object({
   occurredAt: z.string().datetime({ offset: true }),
 }).strict();
 
-export const DEMO_TASKS = ["sample_job", "draft_reply", "quote_draft", "follow_up_task"] as const;
+/** One task per demo screen. Route 8 (existing software) reuses sample_job; routes 9 (cost) and 10 (busy, send info) have no task. */
+export const DEMO_TASKS = ["sample_job", "draft_reply", "quote_draft", "follow_up_task", "invoice_reminder", "reschedule_job", "overflow_callback"] as const;
 /** A signed fact from the demo environment. Who the demo belongs to always comes from the link, never from this body. */
 const demoEventSchema = z.object({
   eventId: z.string().trim().min(8).max(100).regex(/^[A-Za-z0-9_.:-]+$/),
@@ -740,6 +743,8 @@ export function createSalesService(deps: SalesDependencies) {
         // Gate status for the Sales tab: what is holding calls right now.
         releaseHold: config.releaseHold, callingWindow: config.windowMode, campaignConfigured: Boolean(config.campaign), recordingMode: config.recordingMode,
         holidayYearsConfirmed: [...config.holidays.years].sort((a, b) => a - b),
+        // What Tinara can do after "yes": book into a calendar, and send the demo link. The Sales tab shows these.
+        calendarProvider: config.calendarProvider, demoLinksEnabled: config.demoLinksEnabled,
       };
     },
 
@@ -1209,7 +1214,7 @@ export function createSalesService(deps: SalesDependencies) {
         await recordAction({ actionId, tenantId: scope.tenantId, leadId: lead.id, type: "demo_link", state: "failed", correlationId: scope.callId, code: "NO_SENDER" });
         return { status: "UNAVAILABLE", code: "SEND_UNCONFIRMED", message: "I don't have confirmation the link went out. Do not say it was sent; say a person will send it." };
       }
-      const text = renderTemplate("demo_link", { verified_link: demoLinkUrl(config.demoBaseUrl, createDemoLinkToken(config.demoLinkSecret, link.id)) ?? "" });
+      const text = renderTemplate("demo_link", { verified_link: demoLinkUrl(config.demoBaseUrl, createDemoLinkToken(config.demoLinkSecret, link.id), args.route && config.verifiedRoutes.has(args.route) ? args.route : null) ?? "" });
       await recordAction({ actionId, tenantId: scope.tenantId, leadId: lead.id, type: "demo_link", state: "requested", correlationId: scope.callId });
       // An opt-out can land between the first check and now, so check again right before sending.
       const lateHold = await messageBlockedReason(scope.tenantId, (await repo.getLead(scope.tenantId, lead.id)) ?? lead, args.channel, "requested");

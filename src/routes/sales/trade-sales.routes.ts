@@ -3,6 +3,7 @@ import { Router, type Request, type Response } from "express";
 import { salesConfig, type SalesConfig } from "../../modules/sales/config.js";
 import { SalesError } from "../../modules/sales/errors.js";
 import { authorizeTradeSuperAdmin, type TradeSalesAuthorizer } from "../../modules/sales/trade-auth.js";
+import type { DemoSlotsAdmin } from "../../modules/sales/demo-slots-admin.js";
 import type { SalesService } from "../../modules/sales/service.js";
 import type { Actor } from "../../modules/sales/types.js";
 
@@ -10,7 +11,7 @@ import type { Actor } from "../../modules/sales/types.js";
  * The API behind Trade's Sales tab (bmspro-trade-adminpanel app/api/sales/*), mounted at /api/sales/trade.
  * Trade forwards the signed-in Trade super admin's Firebase token; Command Center checks it again here.
  */
-export function createTradeSalesRouter(options: { service?: SalesService; authorize?: TradeSalesAuthorizer; config?: () => SalesConfig } = {}) {
+export function createTradeSalesRouter(options: { service?: SalesService; authorize?: TradeSalesAuthorizer; config?: () => SalesConfig; slots?: DemoSlotsAdmin } = {}) {
   const router = Router();
   const service = async () => options.service ?? (await import("../../modules/sales/default.js")).salesService;
 
@@ -32,8 +33,23 @@ export function createTradeSalesRouter(options: { service?: SalesService; author
         res.status(503).json({ error: "Sales is unavailable right now. Try again in a moment." });
       }
     };
+  /** Demo times (the internal calendar). They need no SalesService, only the slot admin. */
+  const slotsAdmin = async () => options.slots ?? (await import("../../modules/sales/default.js")).demoSlotsAdmin;
+  const handleSlots = (status: number, run: (slots: DemoSlotsAdmin, req: Request, actor: Actor) => Promise<unknown>) =>
+    async (req: Request, res: Response) => {
+      try { res.status(status).json(await run(await slotsAdmin(), req, res.locals.salesActor as Actor)); }
+      catch (error) {
+        if (error instanceof SalesError) { res.status(error.status).json({ error: error.message, code: error.code }); return; }
+        console.error("[sales] Demo times request failed", { path: req.route?.path ?? "", reason: error instanceof Error ? error.name : "unknown" });
+        res.status(503).json({ error: "Demo times are unavailable right now. Try again in a moment." });
+      }
+    };
   const param = (req: Request, name: string) => String(req.params[name] ?? "");
   const query = (req: Request, name: string) => (typeof req.query[name] === "string" ? req.query[name] as string : undefined);
+
+  router.get("/demo-slots", handleSlots(200, slots => slots.list()));
+  router.post("/demo-slots", handleSlots(201, (slots, req, actor) => slots.create(req.body, actor)));
+  router.delete("/demo-slots/:id", handleSlots(200, (slots, req) => slots.cancel(param(req, "id"))));
 
   router.get("/leads", handle(200, (sales, req) => sales.admin.listLeads(query(req, "cursor"))));
   router.post("/leads", async (req, res, next) => {

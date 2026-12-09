@@ -1,18 +1,64 @@
 import { createSupabasePlanFactsStore, currentFacts, SYDNEY_TODAY } from "../super-rag/facts.js";
 import { searchSuperKnowledge } from "../super-rag/search.js";
 import { createSalesBridgeClient, type SalesBridgeClient } from "./bridge-client.js";
+import { createDemoSlotsAdmin } from "./demo-slots-admin.js";
+import { noCalendar, type DemoCalendar } from "./demo-calendar.js";
+import { createGoogleCalendar, googleConfigFromEnv } from "./google-calendar.js";
+import { createInternalCalendar } from "./internal-calendar.js";
+import { createMicrosoftCalendar, microsoftConfigFromEnv } from "./microsoft-calendar.js";
+import { createLiveMessageSender, messageSenderEnabled, parseTestEmails } from "./live-message-sender.js";
+import { createSupabaseSlotStore } from "./slot-store.js";
 import { salesConfig } from "./config.js";
 import { zeptoReminderMailer } from "./reminder-mail.js";
 import { createSupabaseSalesRepository } from "./repository.js";
 import { createSalesService } from "./service.js";
 
-/** The production wiring: Supabase storage, environment settings, Super RAG search for Trade and reminder email. */
+const slotStore = createSupabaseSlotStore();
+
+/** Demo times staff add in Trade. Used only when AI_SALES_CALENDAR_PROVIDER=internal. */
+const internalCalendar = createInternalCalendar({ store: slotStore, tenantId: () => salesConfig().tenantId, holdMinutes: () => salesConfig().demoHoldMinutes });
+export const demoSlotsAdmin = createDemoSlotsAdmin({ store: slotStore, tenantId: () => salesConfig().tenantId });
+
+/**
+ * The calendar named by AI_SALES_CALENDAR_PROVIDER. A name whose credentials are missing gets the "none" calendar, which
+ * offers and books nothing, so a half-set-up provider can never invent a time.
+ */
+function chooseCalendar(): DemoCalendar {
+  const holdMinutes = () => salesConfig().demoHoldMinutes;
+  const provider = salesConfig().calendarProvider;
+  if (provider === "internal") return internalCalendar;
+  if (provider === "google") { const google = googleConfigFromEnv(); return google ? createGoogleCalendar(google, { holdMinutes }) : noCalendar; }
+  if (provider === "microsoft") { const microsoft = microsoftConfigFromEnv(); return microsoft ? createMicrosoftCalendar(microsoft, { holdMinutes }) : noCalendar; }
+  return noCalendar;
+}
+const providerCalendar: DemoCalendar = {
+  get name() { return chooseCalendar().name; },
+  listSlots: input => chooseCalendar().listSlots(input),
+  hold: input => chooseCalendar().hold(input),
+  confirm: input => chooseCalendar().confirm(input),
+  release: input => chooseCalendar().release(input),
+};
+
+/**
+ * The production wiring: Supabase storage, environment settings, Super RAG search for Trade, reminder email, the internal
+ * demo calendar (used only when AI_SALES_CALENDAR_PROVIDER=internal) and, only when AI_SALES_MESSAGE_SENDER=live, a live
+ * message sender (ZeptoMail and TextBee). Without that switch there is no sender and no link is ever reported as sent.
+ */
 export const salesService = createSalesService({
   repository: createSupabaseSalesRepository(),
   config: () => salesConfig(),
   searchKnowledge: query => searchSuperKnowledge({ product: "trade", query }),
   planFacts: async plan => currentFacts(await createSupabasePlanFactsStore().list(), SYDNEY_TODAY(new Date()), plan),
   reminderMailer: zeptoReminderMailer,
+  calendar: providerCalendar,
+  ...(messageSenderEnabled() ? {
+    messageSender: createLiveMessageSender({
+      config: () => {
+        const config = salesConfig();
+        return { live: messageSenderEnabled(), releaseHold: config.releaseHold, testNumbers: config.testNumbers, testEmails: parseTestEmails(process.env.AI_SALES_MESSAGE_TEST_EMAILS) };
+      },
+    }),
+  } : {}),
 });
 
 export function defaultSalesBridge(): SalesBridgeClient | null {
