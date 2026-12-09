@@ -18,7 +18,7 @@ Background: [../bms-agents-architecture-notes.md](../bms-agents-architecture-not
 
 ```text
 Trade Sales tab ──(Trade super admin's Firebase token)──► Command Center /api/sales/trade/*
-Command Center sales worker ──(control secret)──► voice bridge /sophie-sales-call ──► dials an approved test number
+Command Center sales worker ──(control secret)──► voice bridge /tinara-sales-call ──► dials an approved test number
 voice bridge, during the call ──(per-call scope token)──► Command Center /api/ai/mcp/sales/trade/
 Lead's sign-up link (/onboard?salesRef=<lead id>) ──► new Trade business linked to the lead
 Trade activation and Stripe ──(signed event)──► Command Center /api/sales/events ──► lead moves to trial, paid, active

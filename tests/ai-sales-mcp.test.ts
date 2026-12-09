@@ -64,7 +64,7 @@ test("a call reads its own lead, saves answers once, and books one follow-up", a
   const client = await connect(server.endpoint, scopeToken);
   try {
     const names = (await client.listTools()).tools.map(tool => tool.name).sort();
-    assert.deepEqual(names, ["get_lead_context", "get_next_action", "get_plan_facts", "record_call_outcome", "save_qualification", "schedule_follow_up", "search_sales_knowledge", "suppress_contact"]);
+    assert.deepEqual(names, ["get_lead_context", "get_next_action", "get_plan_facts", "record_call_outcome", "request_human_handoff", "save_qualification", "schedule_follow_up", "search_sales_knowledge", "stop_recording", "suppress_contact"]);
 
     const context = await call(client, "get_lead_context");
     assert.equal(context.status, "OK");
@@ -128,4 +128,20 @@ test("a token stops working when its lead is deleted or its number changes", asy
     stored.deletedAt = fx.now().toISOString();
     assert.equal((await call(client, "get_lead_context")).code, "SCOPE_CHANGED");
   } finally { await client.close(); await server.close(); }
+});
+
+test("the booking and link tools are listed only when a calendar and a sender are really connected", async () => {
+  const { fakeCalendar } = await import("./helpers/fake-calendar.js");
+  const full = salesFixture({}, undefined, { calendar: fakeCalendar([]).calendar, messageSender: { async send() { return { ok: true }; } } });
+  const { scopeToken } = await dialledCall(full);
+  const server = await mcpServer(full);
+  const client = await connect(server.endpoint, scopeToken);
+  try {
+    const names = (await client.listTools()).tools.map(tool => tool.name);
+    for (const name of ["offer_demo_slots", "hold_demo_slot", "confirm_demo_booking", "send_demo_link"]) assert.ok(names.includes(name), name);
+  } finally { await client.close(); await server.close(); }
+
+  // A calendar with no provider chosen, or a sender with no link switch, shows nothing.
+  const off = salesFixture({ calendarProvider: "none", demoLinksEnabled: false }, undefined, { calendar: fakeCalendar([]).calendar, messageSender: { async send() { return { ok: true }; } } });
+  assert.deepEqual(off.service.availableTools().filter(name => /demo/.test(name)), []);
 });

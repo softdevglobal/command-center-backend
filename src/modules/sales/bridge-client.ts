@@ -5,7 +5,12 @@ import { z } from "zod";
  * The bridge dials one approved test call and answers once the dial has a result.
  */
 /** `callType` only picks the opening line; an older bridge ignores it. */
-export type DialRequest = { id: string; leadId: string; callId: string; number: string; contactName: string; scopeToken: string; callType?: string };
+export type DialRequest = { id: string; leadId: string; callId: string; number: string; contactName: string; scopeToken: string; callType?: string; suppressionVersion?: string;
+  /** The bridge refuses to place the call after this time (ISO), so a request that waited too long is not dialled. */
+  dispatchBy: string;
+  /** False unless recording is approved. The bridge keeps no recording details for the call when false. */
+  recording: boolean;
+};
 export type DialResult =
   | { status: "ANSWERED" | "NO_ANSWER" | "FAILED" | "UNKNOWN"; code: string | null }
   | { status: "BUSY" | "REJECTED"; code: string };
@@ -37,7 +42,7 @@ export function createSalesBridgeClient(input: { baseUrl: string; controlSecret:
     async dial(request) {
       let response: Response;
       try {
-        response = await fetcher(`${input.baseUrl}/sophie-sales-call`, {
+        response = await fetcher(`${input.baseUrl}/tinara-sales-call`, {
           method: "POST", headers, body: JSON.stringify(request), redirect: "error",
           // The bridge answers after the phone rings out or is answered, so allow time for the dial.
           signal: AbortSignal.timeout(120_000),
@@ -47,7 +52,13 @@ export function createSalesBridgeClient(input: { baseUrl: string; controlSecret:
       }
       if (response.status === 429) return { status: "BUSY", code: "BRIDGE_BUSY" };
       if (response.status === 401 || response.status === 403) return { status: "REJECTED", code: "BRIDGE_UNAUTHORIZED" };
-      if (response.status === 400 || response.status === 409) return { status: "REJECTED", code: `BRIDGE_REJECTED_${response.status}` };
+      if (response.status === 409) {
+        // The bridge says why when it refuses a request that is too late.
+        const body = await response.json().catch(() => null) as { code?: unknown } | null;
+        const code = typeof body?.code === "string" && /^[A-Z_]{3,60}$/.test(body.code) ? body.code : "BRIDGE_REJECTED_409";
+        return { status: "REJECTED", code };
+      }
+      if (response.status === 400) return { status: "REJECTED", code: "BRIDGE_REJECTED_400" };
       if (response.status === 404 || response.status === 405) return { status: "REJECTED", code: "BRIDGE_SALES_DISABLED" };
       if (!response.ok) return { status: "UNKNOWN", code: `BRIDGE_HTTP_${response.status}` };
       try { return mapStatus(await response.json()); }
@@ -56,7 +67,7 @@ export function createSalesBridgeClient(input: { baseUrl: string; controlSecret:
     async status(id) {
       let response: Response;
       try {
-        response = await fetcher(`${input.baseUrl}/sophie-sales-call/status?id=${encodeURIComponent(id)}`, {
+        response = await fetcher(`${input.baseUrl}/tinara-sales-call/status?id=${encodeURIComponent(id)}`, {
           method: "GET", headers: { Authorization: headers.Authorization }, redirect: "error", signal: AbortSignal.timeout(15_000),
         });
       } catch {

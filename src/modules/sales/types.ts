@@ -57,10 +57,10 @@ export type CallPlanRecord = {
   dueAt: string;
   timezone: string;
   reason: string;
-  /** Why we are calling and how Sophie talks. Plans made before call types existed read as "callback" and "direct". */
+  /** Why we are calling and how Tinara talks. Plans made before call types existed read as "callback" and "direct". */
   callType: CallType;
   conversationStyle: ConversationStyle;
-  /** Free text from staff. Reaches Sophie only as data in a tool result, never in her instructions. */
+  /** Free text from staff. Reaches Tinara only as data in a tool result, never in her instructions. */
   objective: string;
   talkingPoints: string[];
   mustAvoid: string[];
@@ -165,3 +165,120 @@ export type Timeline = {
   tasks: TaskRecord[];
   audit: (AuditRecord & { id: string })[];
 };
+
+/** A person's Do Not Call Register check on one number. Keyed by the number's hash, so it survives lead deletion. */
+export type DncrCheckRecord = {
+  id: string;
+  tenantId: string;
+  phoneHash: string;
+  result: "not_registered" | "registered" | "exempt";
+  /** Where the check came from (a wash reference or the exemption reason). Never a phone number. */
+  reference: string;
+  checkedAt: string;
+  recordedBy: string;
+  createdAt: string;
+};
+
+export const ACTION_TYPES = ["dial", "handover", "stop_recording", "demo_link", "demo_hold", "demo_booking", "provision_request", "provision_resolved"] as const;
+export type ActionType = (typeof ACTION_TYPES)[number];
+export const ACTION_STATES = ["requested", "confirmed", "answered", "no_answer", "failed", "unknown", "cancelled"] as const;
+export type ActionState = (typeof ACTION_STATES)[number];
+
+/**
+ * One row per outside effect, keyed by an action id that is the same on every retry, so an effect is recorded once and
+ * an unknown result is reconciled rather than repeated. Holds ids, a state and a code only: no phone numbers or speech.
+ */
+export type ActionRecord = {
+  actionId: string;
+  tenantId: string;
+  leadId: string;
+  type: ActionType;
+  state: ActionState;
+  /** Ties the action to the thing that caused it, such as the call plan id. */
+  correlationId: string;
+  code: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export const DEMO_LINK_STATES = ["issued", "sent", "revoked", "expired"] as const;
+export type DemoLinkState = (typeof DEMO_LINK_STATES)[number];
+/** One signed demo link. Holds a link id and hashes only: never the token, a number or an address. */
+export type DemoLinkRecord = {
+  id: string;
+  tenantId: string;
+  leadId: string;
+  callId: string;
+  channel: "sms" | "email";
+  /** Hash of the address or number the link was issued for (emailHash or phoneHash). The opener must match it. */
+  recipientHash: string;
+  state: DemoLinkState;
+  expiresAt: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export const DEMO_EVENT_TYPES = ["demo.link_opened", "demo.session_started", "demo.task_completed", "demo.no_show", "demo.rescheduled"] as const;
+export type DemoEventType = (typeof DEMO_EVENT_TYPES)[number];
+/** A signed fact from the demo environment. Only demo.task_completed counts as a completed demo. */
+export type DemoEventRecord = {
+  eventId: string;
+  tenantId: string;
+  leadId: string | null;
+  linkId: string | null;
+  type: DemoEventType;
+  task: string | null;
+  device: string | null;
+  status: "processed" | "rejected";
+  code: string | null;
+  occurredAt: string;
+  receivedAt: string;
+};
+
+export type HandoffRecord = {
+  leadId: string;
+  tenantId: string;
+  state: import("./handoff.js").HandoffState;
+  updatedBy: string;
+  updatedAt: string;
+};
+
+/** Raw counts for a period, read by the funnel report. Counts only: no names, numbers or speech. */
+export type MetricsFacts = {
+  answeredCalls: number;
+  noAnswerCalls: number;
+  failedCalls: number;
+  /** Saved call results by outcome, for calls finished in the period. */
+  outcomes: Record<string, number>;
+  /** Processed demo events by type, in the period. */
+  demoEvents: Record<string, number>;
+  rejectedDemoEvents: number;
+  demoBookingsConfirmed: number;
+  optOuts: number;
+  failedLinks: number;
+  /** Receipts whose result is still unknown (all time). */
+  unknownActions: number;
+  duplicateActions: number;
+  /** Leads now in each handoff state (all time). */
+  handoffs: Record<string, number>;
+};
+
+export const STOP_CODES = ["unauthorised_dial", "unauthorised_send", "wrong_billing", "tenant_leak", "misrepresented_feature", "unresolved_record_state"] as const;
+export type StopCode = (typeof STOP_CODES)[number];
+/** A stop condition. While one is open the Sales Agent stays paused and only a person can clear it. */
+export type StopRecord = {
+  id: string;
+  tenantId: string;
+  code: StopCode;
+  detail: string;
+  raisedBy: string;
+  raisedAt: string;
+  clearedBy: string | null;
+  clearedReason: string | null;
+  clearedAt: string | null;
+};
+
+export const SIGNOFF_AREAS = ["compliance", "engineering", "product", "support", "owner"] as const;
+export type SignoffArea = (typeof SIGNOFF_AREAS)[number];
+/** A named person's sign-off for one area, with a reference to the evidence they reviewed. */
+export type SignoffRecord = { area: SignoffArea; signedBy: string; evidenceRef: string; signedAt: string };

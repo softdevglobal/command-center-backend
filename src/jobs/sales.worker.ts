@@ -17,7 +17,9 @@ export async function runSalesWorkerOnce(service: SalesService, bridge: SalesBri
   const tasks = await service.worker.processDueTasks();
   const calls = await service.worker.processDueCallPlans(bridge);
   const checked = await service.worker.reconcileCallPlans(bridge);
-  return { tasks, calls, checked };
+  const holds = await service.worker.releaseExpiredHolds();
+  const stops = await service.worker.checkStopConditions();
+  return { tasks, calls, checked, holds, stops };
 }
 
 async function main() {

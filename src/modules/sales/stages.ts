@@ -9,7 +9,7 @@ export type StageActor = "ai" | "human" | "product_event";
  * and paid or active come only from signed product events (step 11).
  */
 const AI_MOVES: Readonly<Record<SalesStage, readonly SalesStage[]>> = {
-  screen: ["qualify", "lost"],
+  screen: ["qualify", "demo", "lost"],
   qualify: ["demo", "lost"],
   demo: ["lost"],
   trial: ["lost"],

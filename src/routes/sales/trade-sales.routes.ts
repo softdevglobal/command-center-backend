@@ -54,18 +54,26 @@ export function createTradeSalesRouter(options: { service?: SalesService; author
   router.post("/leads/:id/call-plans/:planId/approve", handle(200, (sales, req, actor) => sales.admin.approvePlan(param(req, "id"), param(req, "planId"), req.body, actor)));
   router.post("/leads/:id/call-plans/:planId/outcome", handle(200, (sales, req, actor) => sales.admin.setPlanOutcome(param(req, "id"), param(req, "planId"), req.body, actor)));
   router.post("/leads/:id/call-plans/:planId/call-result", handle(200, (sales, req, actor) => sales.admin.saveCallResult(param(req, "id"), param(req, "planId"), req.body, actor)));
+  router.post("/leads/:id/suppress", handle(200, (sales, req, actor) => sales.admin.suppressContact(param(req, "id"), req.body, actor)));
+  router.get("/leads/:id/call-readiness", handle(200, (sales, req) => sales.admin.callReadiness(param(req, "id"))));
+  router.get("/leads/:id/handoff", handle(200, (sales, req) => sales.admin.handoffStatus(param(req, "id"))));
+  router.post("/leads/:id/handoff", handle(200, (sales, req, actor) => sales.admin.setHandoff(param(req, "id"), req.body, actor)));
+  router.post("/leads/:id/provision-request", handle(200, (sales, req, actor) => sales.admin.requestProvision(param(req, "id"), req.body, actor)));
+  router.post("/leads/:id/dncr-check", handle(201, (sales, req, actor) => sales.admin.recordDncrCheck(param(req, "id"), req.body, actor)));
   router.delete("/leads/:id/call-plans/:planId", handle(200, (sales, req, actor) => sales.admin.deletePlan(param(req, "id"), param(req, "planId"), actor)));
 
   router.get("/leads/:id/call-plans/:planId/recording-context", handle(200, async (sales, req) => {
+    if ((options.config ?? salesConfig)().recordingMode !== "on") return { context:null, reason:"Recording is off for Sales calls, so no recording details are kept or released." };
     const binding = await sales.admin.recordingBinding(param(req, "id"), param(req, "planId"));
     const config = (options.config ?? salesConfig)();
     if (!config.bridgeUrl || !config.controlSecret) throw new SalesError(503, "BRIDGE_NOT_CONFIGURED", "Sales Voice Bridge is not configured.");
-    const url = new URL(`${config.bridgeUrl}/sophie-sales-call/status`);
+    const url = new URL(`${config.bridgeUrl}/tinara-sales-call/status`);
     url.searchParams.set("id", binding.planId);
     const response = await fetch(url, { headers:{Authorization:`Bearer ${config.controlSecret}`}, redirect:"error", signal:AbortSignal.timeout(10000) });
     if (response.status === 404) return { context:null, reason:"Call timing is unavailable on the bridge." };
     if (!response.ok) throw new SalesError(503, "BRIDGE_UNAVAILABLE", "Cannot check Sales call timing.");
     const body = await response.json();
+    if (body.recordingDeclined === true) return { context:null, reason:"The person asked to stop recording on this call. Do not release it; staff remove it from the phone system." };
     const context = body.recordingContext;
     if (!context) return { context:null, reason:"Recording is pending or call timing is unavailable." };
     if (context.numberHash !== createHmac("sha256", config.controlSecret).update(binding.phone).digest("hex") ||
@@ -76,6 +84,12 @@ export function createTradeSalesRouter(options: { service?: SalesService; author
     return { context:{...binding, callerId:context.callerId, dialPrefix:context.dialPrefix ?? "", answeredAt:context.answeredAt, endedAt:context.endedAt} };
   }));
 
+  router.get("/metrics", handle(200, (sales, req) => sales.admin.metrics({ ...(query(req, "from") ? { from: query(req, "from") } : {}), ...(query(req, "to") ? { to: query(req, "to") } : {}) })));
+  router.get("/stops", handle(200, sales => sales.admin.stops()));
+  router.post("/stops", handle(201, (sales, req, actor) => sales.admin.raiseStop(req.body, actor)));
+  router.post("/stops/:stopId/clear", handle(200, (sales, req, actor) => sales.admin.clearStop(param(req, "stopId"), req.body, actor)));
+  router.get("/release-readiness", handle(200, sales => sales.admin.releaseReadiness()));
+  router.post("/signoffs", handle(200, (sales, req, actor) => sales.admin.recordSignoff(req.body, actor)));
   router.get("/pipeline", handle(200, (sales, req) => sales.admin.pipeline(req.query)));
   router.get("/settings", handle(200, sales => sales.admin.settings()));
   router.post("/settings/pause", handle(200, (sales, req, actor) => sales.admin.setPaused(req.body, actor)));
