@@ -138,18 +138,43 @@ test("the worker checks the window again at dispatch and stops a call that is no
 });
 
 test("the attempt cap stops a third call in a day and the daily cap stops a second", async () => {
-  const fx = salesFixture({ maxCallsPerLead: 1 });
-  const { lead } = await approvedPlan(fx);
+  const real = { testNumbers: new Set<string>(), anyNumber: true, releaseHold: false };
+  const fx = salesFixture({ ...real, maxCallsPerLead: 1 });
+  const { lead } = await approvedPlan(fx, { phone: "+61498765432" });
   const bridge = fakeBridge();
   assert.equal((await fx.service.worker.processDueCallPlans(bridge)).dialled, 1);
   const next = await fx.service.admin.createPlan(lead.id, plan(lead.id, "2026-12-08T11:10"), STAFF);
   await assert.rejects(fx.service.admin.approvePlan(lead.id, next.callPlan.id, { expectedLeadVersion: 1, testContactConfirmed: true }, STAFF), rejectsWith("ATTEMPT_CAP_REACHED"));
 
-  const daily = salesFixture();
-  const first = await approvedPlan(daily);
+  const daily = salesFixture(real);
+  const first = await approvedPlan(daily, { phone: "+61498765432" });
   await daily.service.worker.processDueCallPlans(fakeBridge());
   const sameDay = await daily.service.admin.createPlan(first.lead.id, plan(first.lead.id, "2026-12-07T15:00"), STAFF);
   await assert.rejects(daily.service.admin.approvePlan(first.lead.id, sameDay.callPlan.id, { expectedLeadVersion: 1, testContactConfirmed: true }, STAFF), rejectsWith("DAILY_CAP_REACHED"));
+});
+
+test("a test number can be called again the same day", async () => {
+  const fx = salesFixture({ maxCallsPerLead: 1 });
+  const { lead } = await approvedPlan(fx);
+  assert.equal((await fx.service.worker.processDueCallPlans(fakeBridge())).dialled, 1);
+  const again = await fx.service.admin.createPlan(lead.id, plan(lead.id, "2026-12-07T15:00"), STAFF);
+  await assert.doesNotReject(approve(fx, lead.id, again.callPlan.id));
+});
+
+test("a blocked contact is listed, and a super admin can lift the block only with a note", async () => {
+  const fx = salesFixture();
+  const lead = await fx.createLead();
+  await fx.service.admin.suppressContact(lead.id, { reason: "opt_out" }, STAFF);
+  const listed = await fx.service.admin.listSuppressed();
+  assert.deepEqual(listed.contacts.map(contact => [contact.leadId, contact.reason]), [[lead.id, "opt_out"]]);
+  await assert.rejects(fx.service.admin.removeSuppression(lead.id, {}, STAFF), { status: 400 });
+  assert.equal((await fx.service.admin.callReadiness(lead.id)).hold?.code, "SUPPRESSED");
+
+  await fx.service.admin.removeSuppression(lead.id, { note: "Recorded by mistake" }, STAFF);
+  assert.deepEqual((await fx.service.admin.listSuppressed()).contacts, []);
+  assert.ok(!["SUPPRESSED", "CALL_REFUSED"].includes((await fx.service.admin.callReadiness(lead.id)).hold?.code ?? ""));
+  assert.ok(fx.state.audit.some(entry => entry.action === "contact.unsuppressed" && entry.detail.note === "Recorded by mistake"));
+  await assert.rejects(fx.service.admin.removeSuppression(lead.id, { note: "Again" }, STAFF), { status: 409 });
 });
 
 test("a number that is not a test number needs a fresh, clear Do Not Call Register check to be approved", async () => {

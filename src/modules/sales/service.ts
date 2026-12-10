@@ -360,12 +360,13 @@ export function createSalesService(deps: SalesDependencies) {
     if (config.releaseHold && !isTestNumber) return { code: "RELEASE_HOLD", message: "Calls to anyone but the test numbers are on hold until the release decision." };
     const window = windowHold({ instant: options.at, timeZone: lead.timezone, mode: config.windowMode, blockedDates: config.blockedDates, calendar: config.holidays });
     if (window) return window;
-    const cap = attemptCapHold({
-      plans: await repo.listPlans(tenantId, lead.id), ...(options.excludePlanId ? { excludePlanId: options.excludePlanId } : {}),
-      now: options.at, timeZone: lead.timezone, maxInWindow: config.maxCallsPerLead, windowDays: config.capWindowDays, maxPerDay: config.maxCallsPerLeadPerDay,
-    });
-    if (cap) return cap;
+    // The daily and weekly call limits protect real contacts. Test numbers can be called as often as needed.
     if (!isTestNumber) {
+      const cap = attemptCapHold({
+        plans: await repo.listPlans(tenantId, lead.id), ...(options.excludePlanId ? { excludePlanId: options.excludePlanId } : {}),
+        now: options.at, timeZone: lead.timezone, maxInWindow: config.maxCallsPerLead, windowDays: config.capWindowDays, maxPerDay: config.maxCallsPerLeadPerDay,
+      });
+      if (cap) return cap;
       const check = await repo.latestDncrCheck(tenantId, hash);
       const dncr = dncrHold({ evidence: check ? { result: check.result, checkedAt: check.checkedAt } : null, now: options.at, maxAgeDays: config.dncrMaxAgeDays });
       if (dncr) return dncr;
@@ -758,6 +759,55 @@ export function createSalesService(deps: SalesDependencies) {
       const lead = await liveLead(tenantId, leadId);
       await applySuppression({ tenantId, phone: lead.phone, lead, reason: input.reason, source: `staff:${actor.id}`, actor });
       return { suppressed: true, reason: input.reason };
+    },
+
+    /** Everyone with a lead who is blocked from calls, newest first, with why and when. */
+    async listSuppressed() {
+      const tenantId = tenant();
+      const leads: LeadRecord[] = [];
+      for (let offset = 0; offset < 2000; offset += 200) {
+        const page = await repo.listLeads(tenantId, { limit: 200, offset });
+        leads.push(...page);
+        if (page.length < 200) break;
+      }
+      const hashesFor = (lead: LeadRecord) => {
+        const email = lead.email ? normalizeEmail(lead.email) : null;
+        return [...(lead.phone ? [phoneHash(lead.phone)] : []), ...(email ? [emailHash(email)] : [])];
+      };
+      const hashes = [...new Set(leads.flatMap(hashesFor))];
+      const blocks = new Map<string, { reason: string; createdAt: string }>();
+      for (let start = 0; start < hashes.length; start += 100) {
+        for (const block of await repo.findSuppressions(tenantId, "trade", hashes.slice(start, start + 100))) blocks.set(block.phoneHash, block);
+      }
+      const refused = new Set(await repo.listRefusedLeadIds(tenantId));
+      const contacts = leads.flatMap(lead => {
+        const block = hashesFor(lead).map(hash => blocks.get(hash)).find(Boolean);
+        if (!block && !refused.has(lead.id)) return [];
+        return [{ leadId: lead.id, businessName: lead.businessName, contactName: lead.contactName, phone: lead.phone, reason: block?.reason ?? "refused", at: block?.createdAt ?? null }];
+      });
+      return { contacts: contacts.sort((a, b) => (b.at ?? "").localeCompare(a.at ?? "")) };
+    },
+
+    /**
+     * A super admin lifts a block, for a mistake or because the person asked to be contacted again. A note saying why is
+     * required and kept in the audit history. Call plans the block cancelled stay cancelled.
+     */
+    async removeSuppression(leadId: string, raw: unknown, actor: Actor) {
+      const tenantId = tenant();
+      const input = parse(z.object({ note: z.string().trim().min(3).max(300) }).strict(), raw ?? {});
+      const lead = await liveLead(tenantId, leadId);
+      const email = lead.email ? normalizeEmail(lead.email) : null;
+      const blocks = await repo.findSuppressions(tenantId, "trade", [...(lead.phone ? [phoneHash(lead.phone)] : []), ...(email ? [emailHash(email)] : [])]);
+      const refused: ("call" | "sms" | "email")[] = [];
+      for (const channel of ["call", "sms", "email"] as const) {
+        if (await repo.getPermissionStatus(lead.id, channel) === "refused") refused.push(channel);
+      }
+      if (!blocks.length && !refused.length) throw new SalesError(409, "NOT_SUPPRESSED", "This contact is not blocked.");
+      // Recorded first, so a block is never lifted without a trace.
+      await audit(tenantId, lead.id, actor, "contact.unsuppressed", { note: input.note });
+      for (const block of blocks) await repo.deleteSuppression(tenantId, "trade", block.phoneHash);
+      for (const channel of refused) await repo.upsertPermission({ tenantId, leadId: lead.id, channel, status: "unknown", source: `staff:${actor.id}`, updatedAt: iso() });
+      return { removed: true };
     },
 
     /** A person sets a handoff state a call cannot know: demo agreed, offer accepted, manual review or closed. Accepting an offer stops sales outreach. */

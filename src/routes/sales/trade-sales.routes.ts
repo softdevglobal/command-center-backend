@@ -71,6 +71,8 @@ export function createTradeSalesRouter(options: { service?: SalesService; author
   router.post("/leads/:id/call-plans/:planId/outcome", handle(200, (sales, req, actor) => sales.admin.setPlanOutcome(param(req, "id"), param(req, "planId"), req.body, actor)));
   router.post("/leads/:id/call-plans/:planId/call-result", handle(200, (sales, req, actor) => sales.admin.saveCallResult(param(req, "id"), param(req, "planId"), req.body, actor)));
   router.post("/leads/:id/suppress", handle(200, (sales, req, actor) => sales.admin.suppressContact(param(req, "id"), req.body, actor)));
+  router.get("/suppressions", handle(200, sales => sales.admin.listSuppressed()));
+  router.post("/leads/:id/unsuppress", handle(200, (sales, req, actor) => sales.admin.removeSuppression(param(req, "id"), req.body, actor)));
   router.get("/leads/:id/call-readiness", handle(200, (sales, req) => sales.admin.callReadiness(param(req, "id"))));
   router.get("/leads/:id/handoff", handle(200, (sales, req) => sales.admin.handoffStatus(param(req, "id"))));
   router.post("/leads/:id/handoff", handle(200, (sales, req, actor) => sales.admin.setHandoff(param(req, "id"), req.body, actor)));
