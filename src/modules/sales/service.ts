@@ -8,6 +8,7 @@ import {
 } from "./call-types.js";
 import type { SalesConfig } from "./config.js";
 import { createDemoLinkToken, demoLinkUrl, verifyDemoLinkToken } from "./demo-link.js";
+import { DEMO_ROUTES } from "./demo-routes.js";
 import { decideHandoffMove, HANDOFF_STATES, isConverted, stopsOutreach, type HandoffActor, type HandoffState } from "./handoff.js";
 import type { ProvisionRequest, ProvisionSender } from "./provision.js";
 import { noCalendar, type DemoCalendar } from "./demo-calendar.js";
@@ -142,7 +143,8 @@ export const salesToolSchemas = {
   get_plan_facts: z.object({ plan: z.string().trim().min(1).max(60).optional() }).strict(),
   request_human_handoff: z.object({ reason: z.enum(HANDOFF_REASONS) }).strict(),
   stop_recording: z.object({}).strict(),
-  send_demo_link: z.object({ channel: z.enum(["sms", "email"]), contactAgreed: z.literal(true) }).strict(),
+  /** `route` is the demo route that matches what the person said, so the link opens that screen. Used only if that route is verified. */
+  send_demo_link: z.object({ channel: z.enum(["sms", "email"]), contactAgreed: z.literal(true), route: z.enum(DEMO_ROUTES).optional() }).strict(),
   offer_demo_slots: z.object({}).strict(),
   hold_demo_slot: z.object({ slotId: z.string().trim().min(1).max(120) }).strict(),
   confirm_demo_booking: z.object({ contactAgreed: z.literal(true) }).strict(),
@@ -163,7 +165,8 @@ const productEventSchema = z.object({
   occurredAt: z.string().datetime({ offset: true }),
 }).strict();
 
-export const DEMO_TASKS = ["sample_job", "draft_reply", "quote_draft", "follow_up_task"] as const;
+/** One task per demo screen. Route 8 (existing software) reuses sample_job; routes 9 (cost) and 10 (busy, send info) have no task. */
+export const DEMO_TASKS = ["sample_job", "draft_reply", "quote_draft", "follow_up_task", "invoice_reminder", "reschedule_job", "overflow_callback"] as const;
 /** A signed fact from the demo environment. Who the demo belongs to always comes from the link, never from this body. */
 const demoEventSchema = z.object({
   eventId: z.string().trim().min(8).max(100).regex(/^[A-Za-z0-9_.:-]+$/),
@@ -357,12 +360,13 @@ export function createSalesService(deps: SalesDependencies) {
     if (config.releaseHold && !isTestNumber) return { code: "RELEASE_HOLD", message: "Calls to anyone but the test numbers are on hold until the release decision." };
     const window = windowHold({ instant: options.at, timeZone: lead.timezone, mode: config.windowMode, blockedDates: config.blockedDates, calendar: config.holidays });
     if (window) return window;
-    const cap = attemptCapHold({
-      plans: await repo.listPlans(tenantId, lead.id), ...(options.excludePlanId ? { excludePlanId: options.excludePlanId } : {}),
-      now: options.at, timeZone: lead.timezone, maxInWindow: config.maxCallsPerLead, windowDays: config.capWindowDays, maxPerDay: config.maxCallsPerLeadPerDay,
-    });
-    if (cap) return cap;
+    // The daily and weekly call limits protect real contacts. Test numbers can be called as often as needed.
     if (!isTestNumber) {
+      const cap = attemptCapHold({
+        plans: await repo.listPlans(tenantId, lead.id), ...(options.excludePlanId ? { excludePlanId: options.excludePlanId } : {}),
+        now: options.at, timeZone: lead.timezone, maxInWindow: config.maxCallsPerLead, windowDays: config.capWindowDays, maxPerDay: config.maxCallsPerLeadPerDay,
+      });
+      if (cap) return cap;
       const check = await repo.latestDncrCheck(tenantId, hash);
       const dncr = dncrHold({ evidence: check ? { result: check.result, checkedAt: check.checkedAt } : null, now: options.at, maxAgeDays: config.dncrMaxAgeDays });
       if (dncr) return dncr;
@@ -740,6 +744,8 @@ export function createSalesService(deps: SalesDependencies) {
         // Gate status for the Sales tab: what is holding calls right now.
         releaseHold: config.releaseHold, callingWindow: config.windowMode, campaignConfigured: Boolean(config.campaign), recordingMode: config.recordingMode,
         holidayYearsConfirmed: [...config.holidays.years].sort((a, b) => a - b),
+        // What Tinara can do after "yes": book into a calendar, and send the demo link. The Sales tab shows these.
+        calendarProvider: config.calendarProvider, demoLinksEnabled: config.demoLinksEnabled,
       };
     },
 
@@ -753,6 +759,55 @@ export function createSalesService(deps: SalesDependencies) {
       const lead = await liveLead(tenantId, leadId);
       await applySuppression({ tenantId, phone: lead.phone, lead, reason: input.reason, source: `staff:${actor.id}`, actor });
       return { suppressed: true, reason: input.reason };
+    },
+
+    /** Everyone with a lead who is blocked from calls, newest first, with why and when. */
+    async listSuppressed() {
+      const tenantId = tenant();
+      const leads: LeadRecord[] = [];
+      for (let offset = 0; offset < 2000; offset += 200) {
+        const page = await repo.listLeads(tenantId, { limit: 200, offset });
+        leads.push(...page);
+        if (page.length < 200) break;
+      }
+      const hashesFor = (lead: LeadRecord) => {
+        const email = lead.email ? normalizeEmail(lead.email) : null;
+        return [...(lead.phone ? [phoneHash(lead.phone)] : []), ...(email ? [emailHash(email)] : [])];
+      };
+      const hashes = [...new Set(leads.flatMap(hashesFor))];
+      const blocks = new Map<string, { reason: string; createdAt: string }>();
+      for (let start = 0; start < hashes.length; start += 100) {
+        for (const block of await repo.findSuppressions(tenantId, "trade", hashes.slice(start, start + 100))) blocks.set(block.phoneHash, block);
+      }
+      const refused = new Set(await repo.listRefusedLeadIds(tenantId));
+      const contacts = leads.flatMap(lead => {
+        const block = hashesFor(lead).map(hash => blocks.get(hash)).find(Boolean);
+        if (!block && !refused.has(lead.id)) return [];
+        return [{ leadId: lead.id, businessName: lead.businessName, contactName: lead.contactName, phone: lead.phone, reason: block?.reason ?? "refused", at: block?.createdAt ?? null }];
+      });
+      return { contacts: contacts.sort((a, b) => (b.at ?? "").localeCompare(a.at ?? "")) };
+    },
+
+    /**
+     * A super admin lifts a block, for a mistake or because the person asked to be contacted again. A note saying why is
+     * required and kept in the audit history. Call plans the block cancelled stay cancelled.
+     */
+    async removeSuppression(leadId: string, raw: unknown, actor: Actor) {
+      const tenantId = tenant();
+      const input = parse(z.object({ note: z.string().trim().min(3).max(300) }).strict(), raw ?? {});
+      const lead = await liveLead(tenantId, leadId);
+      const email = lead.email ? normalizeEmail(lead.email) : null;
+      const blocks = await repo.findSuppressions(tenantId, "trade", [...(lead.phone ? [phoneHash(lead.phone)] : []), ...(email ? [emailHash(email)] : [])]);
+      const refused: ("call" | "sms" | "email")[] = [];
+      for (const channel of ["call", "sms", "email"] as const) {
+        if (await repo.getPermissionStatus(lead.id, channel) === "refused") refused.push(channel);
+      }
+      if (!blocks.length && !refused.length) throw new SalesError(409, "NOT_SUPPRESSED", "This contact is not blocked.");
+      // Recorded first, so a block is never lifted without a trace.
+      await audit(tenantId, lead.id, actor, "contact.unsuppressed", { note: input.note });
+      for (const block of blocks) await repo.deleteSuppression(tenantId, "trade", block.phoneHash);
+      for (const channel of refused) await repo.upsertPermission({ tenantId, leadId: lead.id, channel, status: "unknown", source: `staff:${actor.id}`, updatedAt: iso() });
+      return { removed: true };
     },
 
     /** A person sets a handoff state a call cannot know: demo agreed, offer accepted, manual review or closed. Accepting an offer stops sales outreach. */
@@ -1209,7 +1264,7 @@ export function createSalesService(deps: SalesDependencies) {
         await recordAction({ actionId, tenantId: scope.tenantId, leadId: lead.id, type: "demo_link", state: "failed", correlationId: scope.callId, code: "NO_SENDER" });
         return { status: "UNAVAILABLE", code: "SEND_UNCONFIRMED", message: "I don't have confirmation the link went out. Do not say it was sent; say a person will send it." };
       }
-      const text = renderTemplate("demo_link", { verified_link: demoLinkUrl(config.demoBaseUrl, createDemoLinkToken(config.demoLinkSecret, link.id)) ?? "" });
+      const text = renderTemplate("demo_link", { verified_link: demoLinkUrl(config.demoBaseUrl, createDemoLinkToken(config.demoLinkSecret, link.id), args.route && config.verifiedRoutes.has(args.route) ? args.route : null) ?? "" });
       await recordAction({ actionId, tenantId: scope.tenantId, leadId: lead.id, type: "demo_link", state: "requested", correlationId: scope.callId });
       // An opt-out can land between the first check and now, so check again right before sending.
       const lateHold = await messageBlockedReason(scope.tenantId, (await repo.getLead(scope.tenantId, lead.id)) ?? lead, args.channel, "requested");

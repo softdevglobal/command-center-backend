@@ -12,6 +12,7 @@ export function createMemorySalesRepository(clock: () => Date = () => new Date()
   const outcomes: CallOutcomeRecord[] = [];
   const permissions = new Map<string, { status: PermissionStatus }>();
   const suppressions = new Set<string>();
+  const suppressionDetails = new Map<string, { reason: string; createdAt: string }>();
   const dncrChecks: DncrCheckRecord[] = [];
   const actions = new Map<string, ActionRecord>();
   const stops: StopRecord[] = [];
@@ -95,7 +96,18 @@ export function createMemorySalesRepository(clock: () => Date = () => new Date()
     },
     async upsertPermission(input) { permissions.set(`${input.leadId}:${input.channel}`, { status: input.status }); },
     async getPermissionStatus(leadId, channel) { return permissions.get(`${leadId}:${channel}`)?.status ?? "unknown"; },
-    async insertSuppression(input) { suppressions.add(`${input.tenantId}:${input.product}:${input.phoneHash}`); },
+    async insertSuppression(input) {
+      const key = `${input.tenantId}:${input.product}:${input.phoneHash}`;
+      if (!suppressions.has(key)) suppressionDetails.set(key, { reason: input.reason, createdAt: clock().toISOString() });
+      suppressions.add(key);
+    },
+    async findSuppressions(tenantId, product, hashes) {
+      return hashes.filter(hash => suppressions.has(`${tenantId}:${product}:${hash}`)).map(hash => ({ phoneHash: hash, ...suppressionDetails.get(`${tenantId}:${product}:${hash}`)! }));
+    },
+    async deleteSuppression(tenantId, product, phoneHash) { suppressions.delete(`${tenantId}:${product}:${phoneHash}`); },
+    async listRefusedLeadIds(tenantId) {
+      return [...leads.values()].filter(lead => lead.tenantId === tenantId && permissions.get(`${lead.id}:call`)?.status === "refused").map(lead => lead.id);
+    },
     async isSuppressed(tenantId, product, phoneHash) { return suppressions.has(`${tenantId}:${product}:${phoneHash}`); },
     async suppressionVersion(tenantId, product) { return String([...suppressions].filter(key => key.startsWith(`${tenantId}:${product}:`)).length); },
     async insertDncrCheck(check) { dncrChecks.push(copy(check)); },

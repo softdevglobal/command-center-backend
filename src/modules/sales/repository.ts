@@ -42,6 +42,11 @@ export interface SalesRepository {
   getPermissionStatus(leadId: string, channel: ContactChannel): Promise<PermissionStatus>;
   insertSuppression(input: { tenantId: string; product: "trade"; phoneHash: string; reason: "opt_out" | "wrong_number" | "staff" }): Promise<void>;
   isSuppressed(tenantId: string, product: "trade", phoneHash: string): Promise<boolean>;
+  /** The blocks on record for any of these hashes. */
+  findSuppressions(tenantId: string, product: "trade", hashes: string[]): Promise<{ phoneHash: string; reason: string; createdAt: string }[]>;
+  deleteSuppression(tenantId: string, product: "trade", phoneHash: string): Promise<void>;
+  /** Leads whose permission to be called is "refused". */
+  listRefusedLeadIds(tenantId: string): Promise<string[]>;
   /** Changes whenever a suppression is added. Read at approval and again at dispatch, and kept as evidence of what was checked. */
   suppressionVersion(tenantId: string, product: "trade"): Promise<string>;
 
@@ -364,6 +369,22 @@ export function createSupabaseSalesRepository(client: () => SupabaseClient = dat
       const result = await client().from("sales_suppressions").select("id").eq("tenant_id", tenantId).eq("product", product).eq("phone_hash", phoneHash).maybeSingle();
       if (result.error) fail("read suppression");
       return Boolean(result.data);
+    },
+
+    async findSuppressions(tenantId, product, hashes) {
+      if (!hashes.length) return [];
+      const result = await client().from("sales_suppressions").select("phone_hash,reason,created_at").eq("tenant_id", tenantId).eq("product", product).in("phone_hash", hashes);
+      if (result.error) fail("read suppressions");
+      return ((result.data ?? []) as Row[]).map(row => ({ phoneHash: str(row.phone_hash), reason: str(row.reason), createdAt: str(row.created_at) }));
+    },
+    async deleteSuppression(tenantId, product, phoneHash) {
+      const result = await client().from("sales_suppressions").delete().eq("tenant_id", tenantId).eq("product", product).eq("phone_hash", phoneHash);
+      if (result.error) fail("remove suppression");
+    },
+    async listRefusedLeadIds(tenantId) {
+      const result = await client().from("sales_contact_permissions").select("lead_id").eq("tenant_id", tenantId).eq("channel", "call").eq("status", "refused").limit(1000);
+      if (result.error) fail("list refused contacts");
+      return ((result.data ?? []) as Row[]).map(row => str(row.lead_id));
     },
 
     async suppressionVersion(tenantId, product) {

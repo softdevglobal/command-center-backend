@@ -23,10 +23,14 @@ export function verifyDemoLinkToken(secret: string, token: string): string | nul
   return expected.length === supplied.length && timingSafeEqual(expected, supplied) ? parts[1]! : null;
 }
 
-/** The address to put in a message, or null when the base address is missing. */
-export function demoLinkUrl(baseUrl: string | null, token: string): string | null {
+/**
+ * The address to put in a message, or null when the base address is missing. `route` (a verified demo route id) makes the
+ * demo open on the matching screen. It is only a hint for the page: it carries no authority and the page ignores unknown values.
+ */
+export function demoLinkUrl(baseUrl: string | null, token: string, route: string | null = null): string | null {
   if (!baseUrl) return null;
   const url = new URL(baseUrl);
   url.searchParams.set("t", token);
+  if (route && /^[a-z_]{3,40}$/.test(route)) url.searchParams.set("r", route);
   return url.toString();
 }
