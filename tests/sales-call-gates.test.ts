@@ -148,20 +148,12 @@ test("a test number can be approved and dialled at any time", async () => {
   assert.equal(bridge.dials[0]!.dispatchBy, "2026-12-13T12:02:00.000Z");
 });
 
-test("the attempt cap stops a third call in a day and the daily cap stops a second", async () => {
-  const real = { testNumbers: new Set<string>(), anyNumber: true, releaseHold: false };
-  const fx = salesFixture({ ...real, maxCallsPerLead: 1 });
+test("a contact can be called again the same day", async () => {
+  const fx = salesFixture({ testNumbers: new Set<string>(), anyNumber: true, releaseHold: false, maxCallsPerLead: 1 });
   const { lead } = await approvedPlan(fx, { phone: "+61498765432" });
-  const bridge = fakeBridge();
-  assert.equal((await fx.service.worker.processDueCallPlans(bridge)).dialled, 1);
-  const next = await fx.service.admin.createPlan(lead.id, plan(lead.id, "2026-12-08T11:10"), STAFF);
-  await assert.rejects(fx.service.admin.approvePlan(lead.id, next.callPlan.id, { expectedLeadVersion: 1, testContactConfirmed: true }, STAFF), rejectsWith("ATTEMPT_CAP_REACHED"));
-
-  const daily = salesFixture(real);
-  const first = await approvedPlan(daily, { phone: "+61498765432" });
-  await daily.service.worker.processDueCallPlans(fakeBridge());
-  const sameDay = await daily.service.admin.createPlan(first.lead.id, plan(first.lead.id, "2026-12-07T15:00"), STAFF);
-  await assert.rejects(daily.service.admin.approvePlan(first.lead.id, sameDay.callPlan.id, { expectedLeadVersion: 1, testContactConfirmed: true }, STAFF), rejectsWith("DAILY_CAP_REACHED"));
+  assert.equal((await fx.service.worker.processDueCallPlans(fakeBridge())).dialled, 1);
+  const again = await fx.service.admin.createPlan(lead.id, plan(lead.id, "2026-12-07T15:00"), STAFF);
+  await assert.doesNotReject(fx.service.admin.approvePlan(lead.id, again.callPlan.id, { expectedLeadVersion: 1, testContactConfirmed: true }, STAFF));
 });
 
 test("a test number can be called again the same day", async () => {

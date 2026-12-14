@@ -20,7 +20,7 @@ import { reminderMail, type ReminderMailer } from "./reminder-mail.js";
 import type { SalesRepository } from "./repository.js";
 import { createScopeToken, type CallScope } from "./scope-token.js";
 import { decideStageMove, isSalesStage, PRODUCT_EVENT_STAGE, SALES_STAGES, type ProductEventType, type SalesStage } from "./stages.js";
-import { attemptCapHold, DNCR_RESULTS, dncrHold, windowClosesAt, windowHold, type GateHold } from "./call-gates.js";
+import { DNCR_RESULTS, dncrHold, windowClosesAt, windowHold, type GateHold } from "./call-gates.js";
 import { formatLocal, isValidTimeZone, zonedLocalToUtc } from "./time.js";
 import {
   CALL_OUTCOMES, CALL_SENTIMENTS, OPEN_PLAN_STATES, type ActionRecord, type Actor, type CallOutcome, type CallOutcomeRecord, type CallPlanRecord, type LeadRecord,
@@ -358,15 +358,10 @@ export function createSalesService(deps: SalesDependencies) {
     if (await repo.getPermissionStatus(lead.id, "call") === "refused") return { code: "CALL_REFUSED", message: "This contact refused calls." };
     const isTestNumber = config.testNumbers.has(lead.phone);
     if (config.releaseHold && !isTestNumber) return { code: "RELEASE_HOLD", message: "Calls to anyone but the test numbers are on hold until the release decision." };
-    // The calling window protects real contacts. Test numbers can be called at any time.
+    // The calling window protects real contacts. Test numbers can be called at any time. There is no limit on how often a contact is called.
     if (!isTestNumber) {
       const window = windowHold({ instant: options.at, timeZone: lead.timezone, mode: config.windowMode, blockedDates: config.blockedDates, calendar: config.holidays });
       if (window) return window;
-      const cap = attemptCapHold({
-        plans: await repo.listPlans(tenantId, lead.id), ...(options.excludePlanId ? { excludePlanId: options.excludePlanId } : {}),
-        now: options.at, timeZone: lead.timezone, maxInWindow: config.maxCallsPerLead, windowDays: config.capWindowDays, maxPerDay: config.maxCallsPerLeadPerDay,
-      });
-      if (cap) return cap;
       const check = await repo.latestDncrCheck(tenantId, hash);
       const dncr = dncrHold({ evidence: check ? { result: check.result, checkedAt: check.checkedAt } : null, now: options.at, maxAgeDays: config.dncrMaxAgeDays });
       if (dncr) return dncr;
