@@ -336,8 +336,8 @@ export function createSalesService(deps: SalesDependencies) {
   /**
    * Every rule that can hold a call, in one place. Run when a plan is approved (for the planned time) and again at
    * dispatch (for now), so a rule that changed in between still stops the call. The first rule that fails wins, and
-   * a missing or stale input holds the call. Test numbers skip only the Do Not Call Register check: they are the
-   * team's own contacts, not prospects.
+   * a missing or stale input holds the call. Test numbers are the team's own contacts, not prospects, so they skip the
+   * calling window and holidays (they can be called at any time) and the Do Not Call Register check.
    */
   async function callBlockedReason(
     tenantId: string, lead: LeadRecord, options: { at: Date; excludePlanId?: string } = { at: now() },
@@ -358,10 +358,10 @@ export function createSalesService(deps: SalesDependencies) {
     if (await repo.getPermissionStatus(lead.id, "call") === "refused") return { code: "CALL_REFUSED", message: "This contact refused calls." };
     const isTestNumber = config.testNumbers.has(lead.phone);
     if (config.releaseHold && !isTestNumber) return { code: "RELEASE_HOLD", message: "Calls to anyone but the test numbers are on hold until the release decision." };
-    const window = windowHold({ instant: options.at, timeZone: lead.timezone, mode: config.windowMode, blockedDates: config.blockedDates, calendar: config.holidays });
-    if (window) return window;
-    // The daily and weekly call limits protect real contacts. Test numbers can be called as often as needed.
+    // The calling window protects real contacts. Test numbers can be called at any time.
     if (!isTestNumber) {
+      const window = windowHold({ instant: options.at, timeZone: lead.timezone, mode: config.windowMode, blockedDates: config.blockedDates, calendar: config.holidays });
+      if (window) return window;
       const cap = attemptCapHold({
         plans: await repo.listPlans(tenantId, lead.id), ...(options.excludePlanId ? { excludePlanId: options.excludePlanId } : {}),
         now: options.at, timeZone: lead.timezone, maxInWindow: config.maxCallsPerLead, windowDays: config.capWindowDays, maxPerDay: config.maxCallsPerLeadPerDay,
@@ -1556,11 +1556,13 @@ export function createSalesService(deps: SalesDependencies) {
           await audit(plan.tenantId, plan.leadId, { type: "system", id: "sales-worker" }, "call_plan.stopped", { planId: plan.id, code: late.code });
           continue;
         }
+        // A test number has no calling window, so only the 2 minute queue limit applies to it.
+        const closesAt = config.testNumbers.has(lead.phone) ? null : windowClosesAt(now(), lead.timezone, config.windowMode);
         const scopeToken = createScopeToken({ product: "trade", tenantId: plan.tenantId, leadId: lead.id, planId: plan.id, callId, phone: lead.phone }, config.scopeSecret, now());
         const result = await bridge.dial({ id: plan.id, leadId: lead.id, callId, number: lead.phone, contactName: lead.contactName.slice(0, 120), scopeToken, callType: plan.callType, suppressionVersion: dispatchVersion,
           // Last-mile check inside the bridge: it refuses the call after this time, which is never later than 2 minutes from
           // now or the end of today's calling window, so a request that waited in a queue is not dialled out of hours.
-          dispatchBy: new Date(Math.min(now().getTime() + 120_000, windowClosesAt(now(), lead.timezone, config.windowMode)?.getTime() ?? now().getTime() + 120_000)).toISOString(),
+          dispatchBy: new Date(Math.min(now().getTime() + 120_000, closesAt?.getTime() ?? Infinity)).toISOString(),
           recording: config.recordingMode === "on" });
         if (result.status === "BUSY") {
           // Nothing was dialled. Put it back so a later run tries again while it is still due.
