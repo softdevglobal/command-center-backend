@@ -109,8 +109,8 @@ const approve = (fx: ReturnType<typeof salesFixture>, leadId: string, planId: st
   fx.service.admin.approvePlan(leadId, planId, { expectedLeadVersion: 1, testContactConfirmed: true }, STAFF);
 
 test("a plan cannot be approved outside the window, on a holiday, or when the holiday calendar is missing", async () => {
-  const fx = salesFixture();
-  const lead = await fx.createLead();
+  const fx = salesFixture({ testNumbers: new Set<string>(), anyNumber: true, releaseHold: false });
+  const lead = await fx.createLead({ phone: "+61498765432" });
   for (const [local, code] of [["2026-12-07T21:00", "OUTSIDE_CALLING_WINDOW"], ["2026-12-12T11:00", "OUTSIDE_CALLING_WINDOW"]] as const) {
     const created = await fx.service.admin.createPlan(lead.id, plan(lead.id, local), STAFF);
     await assert.rejects(approve(fx, lead.id, created.callPlan.id), rejectsWith(code), local);
@@ -126,8 +126,8 @@ test("a plan cannot be approved outside the window, on a holiday, or when the ho
 });
 
 test("the worker checks the window again at dispatch and stops a call that is now out of hours", async () => {
-  const fx = salesFixture();
-  const { plan: approved } = await approvedPlan(fx);
+  const fx = salesFixture({ testNumbers: new Set<string>(), anyNumber: true, releaseHold: false });
+  const { plan: approved } = await approvedPlan(fx, { phone: "+61498765432" });
   fx.setClock("2026-12-07T07:00:00.000Z"); // 18:00 in Sydney
   const bridge = fakeBridge();
   const result = await fx.service.worker.processDueCallPlans(bridge);
@@ -137,20 +137,23 @@ test("the worker checks the window again at dispatch and stops a call that is no
   assert.equal(fx.state.plans.get(approved.id)!.state, "CANCELLED");
 });
 
-test("the attempt cap stops a third call in a day and the daily cap stops a second", async () => {
-  const real = { testNumbers: new Set<string>(), anyNumber: true, releaseHold: false };
-  const fx = salesFixture({ ...real, maxCallsPerLead: 1 });
-  const { lead } = await approvedPlan(fx, { phone: "+61498765432" });
+test("a test number can be approved and dialled at any time", async () => {
+  const fx = salesFixture({ holidays: EMPTY_CALENDAR });
+  const lead = await fx.createLead();
+  const created = await fx.service.admin.createPlan(lead.id, plan(lead.id, "2026-12-13T23:00"), STAFF); // Sunday night
+  await approve(fx, lead.id, created.callPlan.id);
+  fx.setClock("2026-12-13T12:00:00.000Z"); // 23:00 in Sydney
   const bridge = fakeBridge();
   assert.equal((await fx.service.worker.processDueCallPlans(bridge)).dialled, 1);
-  const next = await fx.service.admin.createPlan(lead.id, plan(lead.id, "2026-12-08T11:10"), STAFF);
-  await assert.rejects(fx.service.admin.approvePlan(lead.id, next.callPlan.id, { expectedLeadVersion: 1, testContactConfirmed: true }, STAFF), rejectsWith("ATTEMPT_CAP_REACHED"));
+  assert.equal(bridge.dials[0]!.dispatchBy, "2026-12-13T12:02:00.000Z");
+});
 
-  const daily = salesFixture(real);
-  const first = await approvedPlan(daily, { phone: "+61498765432" });
-  await daily.service.worker.processDueCallPlans(fakeBridge());
-  const sameDay = await daily.service.admin.createPlan(first.lead.id, plan(first.lead.id, "2026-12-07T15:00"), STAFF);
-  await assert.rejects(daily.service.admin.approvePlan(first.lead.id, sameDay.callPlan.id, { expectedLeadVersion: 1, testContactConfirmed: true }, STAFF), rejectsWith("DAILY_CAP_REACHED"));
+test("a contact can be called again the same day", async () => {
+  const fx = salesFixture({ testNumbers: new Set<string>(), anyNumber: true, releaseHold: false, maxCallsPerLead: 1 });
+  const { lead } = await approvedPlan(fx, { phone: "+61498765432" });
+  assert.equal((await fx.service.worker.processDueCallPlans(fakeBridge())).dialled, 1);
+  const again = await fx.service.admin.createPlan(lead.id, plan(lead.id, "2026-12-07T15:00"), STAFF);
+  await assert.doesNotReject(fx.service.admin.approvePlan(lead.id, again.callPlan.id, { expectedLeadVersion: 1, testContactConfirmed: true }, STAFF));
 });
 
 test("a test number can be called again the same day", async () => {

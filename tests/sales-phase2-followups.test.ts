@@ -38,8 +38,10 @@ test("every dial tells the bridge to keep no recording details unless recording 
 });
 
 test("a plan dispatched just before the window closes gets a deadline no later than the close", async () => {
-  const fx = salesFixture();
-  const created = await fx.createLead();
+  // A real contact: test numbers have no calling window, so no closing time applies to them.
+  const fx = salesFixture({ testNumbers: new Set<string>(), anyNumber: true, releaseHold: false });
+  const created = await fx.createLead({ phone: "+61498765432" });
+  await recordDncr(fx, "+61498765432", "not_registered", at("2026-12-07T11:00").toISOString());
   const { callPlan } = await fx.service.admin.createPlan(created.id, { requestKey: randomUUID(), expectedLeadVersion: 1, localDateTime: "2026-12-07T16:59", timezone: "Australia/Sydney", reason: "Late test" }, STAFF);
   await fx.service.admin.approvePlan(created.id, callPlan.id, { expectedLeadVersion: 1, testContactConfirmed: true }, STAFF);
   fx.setClock(new Date(at("2026-12-07T16:59").getTime() + 30_000));
