@@ -1,0 +1,20 @@
+{
+	"folders": [
+		{
+			"path": "."
+		},
+		{
+			"path": "../bmspro-pink-adminpanel"
+		},
+		{
+			"path": "../bmspro-black-adminpanel"
+		},
+		{
+			"path": "../bmspro-trade-adminpanel"
+		},
+		{
+			"path": "../bmspro-voice-bridge"
+		}
+	],
+	"settings": {}
+}
