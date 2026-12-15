@@ -1,5 +1,6 @@
 import { createSupabasePlanFactsStore, currentFacts, SYDNEY_TODAY } from "../super-rag/facts.js";
-import { searchSuperKnowledge } from "../super-rag/search.js";
+import { publishedPriceList } from "../super-rag/price-list.js";
+import { defaultSearchDependencies, searchSuperKnowledge } from "../super-rag/search.js";
 import { createSalesBridgeClient, type SalesBridgeClient } from "./bridge-client.js";
 import { createDemoSlotsAdmin } from "./demo-slots-admin.js";
 import { noCalendar, type DemoCalendar } from "./demo-calendar.js";
@@ -39,6 +40,12 @@ const providerCalendar: DemoCalendar = {
   release: input => chooseCalendar().release(input),
 };
 
+/** Twice the usual number of passages, so an entry split into several passages, such as a price list, arrives whole. */
+function searchTradeInformation(query: string) {
+  const search = defaultSearchDependencies();
+  return searchSuperKnowledge({ product: "trade", query }, { ...search, settings: { ...search.settings, topK: 8 } });
+}
+
 /**
  * The production wiring: Supabase storage, environment settings, Super RAG search for Trade, reminder email, the internal
  * demo calendar (used only when AI_SALES_CALENDAR_PROVIDER=internal) and, only when AI_SALES_MESSAGE_SENDER=live, a live
@@ -47,7 +54,9 @@ const providerCalendar: DemoCalendar = {
 export const salesService = createSalesService({
   repository: createSupabaseSalesRepository(),
   config: () => salesConfig(),
-  searchKnowledge: query => searchSuperKnowledge({ product: "trade", query }),
+  searchKnowledge: searchTradeInformation,
+  // Price questions get the whole published price list; the search answers only when there is no such entry.
+  planInformation: async question => await publishedPriceList("trade").catch(() => null) ?? searchTradeInformation(question),
   planFacts: async plan => currentFacts(await createSupabasePlanFactsStore().list(), SYDNEY_TODAY(new Date()), plan),
   reminderMailer: zeptoReminderMailer,
   calendar: providerCalendar,

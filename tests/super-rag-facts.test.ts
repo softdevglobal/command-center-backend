@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { currentFacts, planFactSchema, spokenPrice, SYDNEY_TODAY, type PlanFact } from "../src/modules/super-rag/facts.js";
+import { publishedPriceList } from "../src/modules/super-rag/price-list.js";
 import { verifyScopeToken } from "../src/modules/sales/scope-token.js";
 import { dialledCall, salesFixture } from "./helpers/sales-fixture.js";
 
@@ -57,4 +58,38 @@ test("Sophie's get_plan_facts tool returns exact figures, narrows by plan and ne
   assert.equal(none.status, "NO_MATCH");
   assert.match(String(none.message), /Do not guess a price/);
   assert.equal((await fx.service.runTool("get_plan_facts", scope, { plan: "x".repeat(61) })).code, "INVALID_ARGUMENTS");
+});
+
+test("get_plan_facts answers from published information only while the plan table is empty", async () => {
+  const asked: string[] = [];
+  let confidence: "high" | "low" = "high";
+  const fx = salesFixture({}, undefined, {
+    planInformation: async question => { asked.push(question); return { status: "FOUND", passages: [{ title: "Plans", text: "Starter: AU$29 per 28 days" }], message: "", confidence }; },
+  });
+  const { dial } = await dialledCall(fx);
+  const scope = verifyScopeToken(dial.scopeToken, fx.config().scopeSecret!, fx.now())!;
+
+  assert.equal(((await fx.service.runTool("get_plan_facts", scope, {})).plans as unknown[]).length, 2);
+  assert.equal((await fx.service.runTool("get_plan_facts", scope, { plan: "enterprise" })).status, "NO_MATCH");
+  assert.equal(asked.length, 0, "the table wins while it has plans");
+
+  fx.planFactsList.length = 0;
+  const found = await fx.service.runTool("get_plan_facts", scope, { plan: "Starter" });
+  assert.equal(found.status, "FOUND");
+  assert.match(JSON.stringify(found.passages), /AU\$29/);
+  assert.deepEqual(asked, ["Starter plan price"]);
+
+  confidence = "low";
+  assert.equal((await fx.service.runTool("get_plan_facts", scope, {})).status, "NO_MATCH", "a loose match is never quoted as a price");
+});
+
+test("the price list arrives whole, from price entries only, and is never cut short", async () => {
+  const list = "All prices are billed every 28 days.\nStarter: AU$29\nTrade Pro: AU$99\n50 Staff: AU$299";
+  const entry = (title: string, content: string) => ({ knowledgeId: title, title, content });
+  const repo = (...rows: ReturnType<typeof entry>[]) => ({ textSearch: async () => rows });
+
+  const found = await publishedPriceList("trade", repo(entry("Example job", "Six downlights: $450"), entry("Subscription plan", list), entry("Plan overview", "No figures here.")));
+  assert.deepEqual(found?.passages, [{ title: "Subscription plan", text: list }]);
+  assert.equal(await publishedPriceList("trade", repo(entry("Example job", "$450"))), null);
+  assert.equal(await publishedPriceList("trade", repo(entry("Pricing", "$1 " + "x".repeat(7000)))), null);
 });

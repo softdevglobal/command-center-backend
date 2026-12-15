@@ -35,6 +35,8 @@ async function superRagIndexWarning(id: string): Promise<{ indexed?: false; warn
   let code: string;
   try {
     const result = await indexKnowledgeEntry(id);
+    // Said out loud: an edit that is never indexed leaves the agents quoting the old text.
+    if (result.status === "disabled") return { indexed: false, warning: "Saved, but AI search indexing is switched off on this server, so the sales agent will not see this change. Set AI_SUPER_RAG_ENABLED=true, then save again." };
     if (result.status !== "failed") return {};
     code = result.code;
   } catch {

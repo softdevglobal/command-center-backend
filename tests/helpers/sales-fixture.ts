@@ -29,7 +29,7 @@ export function testConfig(overrides: Partial<SalesConfig> = {}): SalesConfig {
   };
 }
 
-export function salesFixture(overrides: Partial<SalesConfig> = {}, start = MONDAY_MORNING, extra: Pick<SalesDependencies, "calendar" | "messageSender"> = {}) {
+export function salesFixture(overrides: Partial<SalesConfig> = {}, start = MONDAY_MORNING, extra: Pick<SalesDependencies, "calendar" | "messageSender" | "planInformation"> = {}) {
   let clock = new Date(start);
   let config = testConfig(overrides);
   const memory = createMemorySalesRepository(() => clock);

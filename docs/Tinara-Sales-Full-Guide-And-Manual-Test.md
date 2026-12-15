@@ -1,6 +1,8 @@
 # Tinara Sales: how it works, and how to test it by hand (with example data)
 
-For the developer or super admin who will switch this on and try it. Read part 1 once, then follow part 4 in order. Companion guides: [Tinara-Sales-Tab-Guide.md](Tinara-Sales-Tab-Guide.md) (every box on screen), [Tinara-How-To-Add-Lead-And-Set-Call.md](Tinara-How-To-Add-Lead-And-Set-Call.md) (red messages), [Tinara-Demo-Booking-Setup.md](Tinara-Demo-Booking-Setup.md) (settings).
+For the developer or super admin who will switch this on and try it. Read part 1 once, then follow part 4 in order.
+
+**Your test contact:** phone **`+61359111402`** and email **`desktopsky98@gmail.com`**. Use both on lead A. Companion guides: [Tinara-Sales-Tab-Guide.md](Tinara-Sales-Tab-Guide.md) (every box on screen), [Tinara-How-To-Add-Lead-And-Set-Call.md](Tinara-How-To-Add-Lead-And-Set-Call.md) (red messages), [Tinara-Demo-Booking-Setup.md](Tinara-Demo-Booking-Setup.md) (settings).
 
 ---
 
@@ -40,8 +42,8 @@ Every call is checked **twice**: when you press Schedule, and again at the momen
 1. Phone is a valid **Australian** number (`+61...`).
 2. A recent **Do Not Call Register** check says clear (or the number is a test number).
 3. The person has not **opted out**.
-4. The time is inside the **calling window** in the lead's time zone (pilot: weekdays 9am-5pm), and not a **public holiday**.
-5. Not called too often (default **1 a day, 3 a week**).
+4. The time is inside the **calling window** in the lead's time zone (pilot: weekdays 9am-5pm), and not a **public holiday**. **Test numbers skip this check: they can be called at any time.**
+5. Not called too often (default **1 a day, 3 a week**). Test numbers have no limit.
 6. The **release hold** is off, **or** the number is a **test number**. By default the hold is **on**, so only test numbers can be called.
 7. No open **stop condition** and no **global pause**.
 
@@ -224,7 +226,7 @@ A person takes over (see the **Handoff to Trade** card): **demo agreed → offer
 - **Pilot controls → Stop conditions** pause Tinara when something goes wrong (a call to the wrong person, a message that should not have gone, wrong billing, a data leak, a feature described that does not work, a stuck record). Clearing a stop does **not** restart her.
 - **Release hold** keeps real customers uncalled until the owner authorises it in writing.
 - **Release readiness** is a checklist plus sign-offs (compliance, engineering, product, support, owner) before anything goes live.
-- **Calling window, holidays, daily and weekly caps** are re-checked at the moment each call is due.
+- **Calling window, holidays, daily and weekly caps** are re-checked at the moment each call is due (test numbers skip them).
 
 ---
 
@@ -276,13 +278,16 @@ Run once each, if not already run. They only add tables; they do not delete anyt
 | `scripts/add-sales-handoff.sql`, `add-sales-pilot-controls.sql` | Handoff, stop conditions, sign-offs |
 | `scripts/add-sales-demo-slots.sql` | Demo times (needed for the `internal` calendar) |
 
-### 2.2 Settings already added for you
+### 2.2 Settings
 
-`command-center-backend/.env` now has (secrets are random, not shown here):
+`command-center-backend/.env` has (secrets are random, not shown here):
 
 | Setting | Value | Meaning |
 |---|---|---|
-| `AI_SALES_TRADE_TEST_NUMBERS` | your number `+61359111402` | The only number Tinara may call while the release hold is on |
+| `AI_SALES_TRADE_TEST_NUMBERS` | `+61359111402` | The only number Tinara may call while the release hold is on. Callable at any time |
+| `AI_SALES_ALLOW_HTTP_FOR_LOCAL_TEST` | `true` | Allows the local `http://127.0.0.1:8787` bridge |
+| `AI_SALES_TRADE_SCOPE_SECRET` | random | Ties each call to one lead |
+| `AI_SALES_CAMPAIGN_BUSINESS_NAME`, `_RETURN_CONTACT`, `_COMPLAINTS_CONTACT` | `BMS Pro Trade`, `+61359111402`, `+61359111402` | Test values. Without all three nothing is dialled. Replace before calling real businesses |
 | `AI_SALES_DEMO_LINKS_ENABLED` | `true` | Tinara may make demo links |
 | `AI_SALES_DEMO_LINK_SECRET` | random | Signs links |
 | `AI_SALES_DEMO_BASE_URL` | **commented out, you must set it** | Must be **HTTPS**. `http://localhost` is refused. See 2.4 |
@@ -290,19 +295,30 @@ Run once each, if not already run. They only add tables; they do not delete anyt
 | `AI_SALES_VERIFIED_ROUTES` | 9 routes | Which demo screens Tinara may offer |
 | `AI_SALES_CALENDAR_PROVIDER` | `internal` | Demo times come from Trade |
 | `AI_SALES_DEMO_HOLD_MINUTES` | `10` | A time is held 10 minutes for a call |
-| `AI_SALES_MESSAGE_SENDER` | **off (commented)** | No real email or text is sent |
+| `AI_SALES_MESSAGE_SENDER` | **off (not set)** | No real email or text is sent. See T13 to switch it on for `desktopsky98@gmail.com` only |
 
 `bmspro-trade-adminpanel/.env.local` has `SALES_DEMO_ENABLED=true` and the same `SALES_DEMO_EVENTS_SECRET`.
 
 > **Fixed while writing this guide:** your `.env` had `AI_SALES_TRADE_TEST_NUMBERS_JSON`. The code reads `AI_SALES_TRADE_TEST_NUMBERS` (no `_JSON`), so no test number was allowed and every call would have been held. I added the correct setting with the same number. Several older settings in that file (`AI_SALES_TRADE_CALL_START`, `_CALL_END`, `_GLOBAL_PAUSE`, `_TEST_POLICY_APPROVED`) are not read by the current code. They do no harm.
 
-Settings that must also be true for a real call (check they exist): `AI_SALES_TRADE_ENABLED=true`, `AI_SALES_TENANT_ID`, `AI_SALES_TRADE_OUTBOUND_ENABLED=true`, `AI_SALES_WORKER_ENABLED=true`, `AI_SALES_TRADE_BRIDGE_URL` (yours is `http://127.0.0.1:8787`; local http needs `AI_SALES_ALLOW_HTTP_FOR_LOCAL_TEST=true`), `AI_SALES_TRADE_CONTROL_SECRET`. Leave **`AI_SALES_RELEASE_HOLD` unset**: that keeps the hold on, which is what you want for testing.
+Settings that must also be true for a real call: `AI_SALES_TRADE_ENABLED=true`, `AI_SALES_TENANT_ID`, `AI_SALES_TRADE_OUTBOUND_ENABLED=true`, `AI_SALES_WORKER_ENABLED=true`, `AI_SALES_TRADE_BRIDGE_URL` (`http://127.0.0.1:8787`), `AI_SALES_TRADE_CONTROL_SECRET`. Leave **`AI_SALES_RELEASE_HOLD` unset**: that keeps the hold on, which is what you want for testing.
+
+**Voice bridge `.env` (still to do before a real call).** The control secret and `BMSPRO_SALES_TRADE_MCP_URL` are set. Fill in these three, then remove the `#` from `# BMSPRO_SALES_TRADE_OUTBOUND_ENABLED=true` (with any of them blank, the bridge will not start):
+
+| Setting | What to put |
+|---|---|
+| `BMSPRO_SALES_TRADE_CALLER_ID` | The number the call comes from |
+| `BMSPRO_CALLBACK_AMI_USER` | Asterisk AMI username (usually in `manager.conf`) |
+| `BMSPRO_CALLBACK_AMI_SECRET` | Asterisk AMI password |
+
+If the bridge runs on a server, set these there, and use HTTPS addresses instead of `127.0.0.1`.
 
 ### 2.3 Start everything
 
 | What | Command (in its folder) | Notes |
 |---|---|---|
 | Backend | `npm run dev` | Listens on the port in `COMMAND_CENTRE_BACKEND_URL` (5050) |
+| Sales worker | `npm run worker:sales:dev` (backend folder) | **Without it the phone never rings.** Restart it after any code or setting change |
 | Voice bridge | start it the way you normally do | Listens on `127.0.0.1:8787`. Only needed for the real-call test (T10) |
 | Trade | `npm run dev` | Use the address it prints |
 
@@ -326,11 +342,11 @@ The Sales tab, Demo times and Pilot controls need a **super admin** account in T
 
 ## 3. Example data to use
 
-Use these fictional leads so you never call a real stranger. Numbers beginning `+614 9157 0...` are reserved by the Australian regulator for fiction, so they are never real people.
+Use these leads so you never call a real stranger. Lead A is your own test contact; the others are fictional. Numbers beginning `+614 9157 0...` are reserved by the Australian regulator for fiction, so they are never real people.
 
 | # | Business | Contact | Phone | Email | Trade | Area | Time zone | Purpose |
 |---|---|---|---|---|---|---|---|---|
-| A | **Smith Plumbing** | Sam Smith | **`+61359111402`** (your test number) | sam@smithplumbing.example | Plumbing | Ballarat VIC | Melbourne | The lead you will really call |
+| A | **Smith Plumbing** | Sam Smith | **`+61359111402`** (your test number) | **`desktopsky98@gmail.com`** | Plumbing | Ballarat VIC | Melbourne | The lead you will really call |
 | B | **Rivera Electrical** | Jo Rivera | `+61491570006` | jo@riveraelectrical.example | Electrical | Geelong VIC | Melbourne | Not a test number: proves the release hold blocks it |
 | C | **Nguyen Carpentry** | Lee Nguyen | `+61491570156` | lee@nguyencarpentry.example | Carpentry | Sydney NSW | Sydney | Register says "On the register" |
 | D | **Patel HVAC** | Ana Patel | `+61491570157` | ana@patelhvac.example | HVAC | Perth WA | Perth | Time-zone window test |
@@ -353,7 +369,7 @@ Tick each one. "Expected" is what you should see. If you see something else, see
 
 ### T2. Add lead A
 1. **Add lead**. Step 1: Business name `Smith Plumbing`, Service area `Ballarat VIC`, time zone Melbourne, Trade `Plumbing`, Lead source `Referral`. **Continue**.
-2. Step 2: Contact `Sam Smith`, Phone `+61359111402`, Email `sam@smithplumbing.example`. **Continue**.
+2. Step 2: Contact `Sam Smith`, Phone `+61359111402`, Email `desktopsky98@gmail.com`. **Continue**.
 3. Step 3: Next action `Call to qualify`, Due `Tomorrow 9 AM`. **Add lead**.
 4. **Expected:** the lead appears at stage **Screen**. No call is scheduled (Next action is only a to-do).
 
@@ -371,8 +387,9 @@ Tick each one. "Expected" is what you should see. If you see something else, see
 3. **Expected:** "Call scheduled", status **Scheduled**. (A test number actually needs no check, so on lead A you may be scheduled even at T4. Use lead B or D to see T4 properly, with the release hold lifted in a test environment, or just read the message on any non-test lead.)
 
 ### T6. Outside the calling window
-1. Plan a call for Sunday or 8 pm on lead A.
-2. **Expected:** the time picker does not offer it. If it is offered but outside the banner's window, it stays held when due. The **Calling checks** line says **On hold: outside the calling window** (this is the line in your screenshot).
+1. On **lead B** (not a test number), open **Call** and pick a Sunday, or look for 8 pm.
+2. **Expected:** the time picker does not offer it.
+3. On **lead A** (your test number) pick a Sunday or 11 pm. **Expected:** it is offered and the call is scheduled. Test numbers can be called any time.
 
 ### T7. "On the register" lead (C)
 1. Add `Nguyen Carpentry`. In **Calling checks** choose **On the register**, reference `WASH-2026-0002`, **Save check**.
@@ -389,8 +406,10 @@ Tick each one. "Expected" is what you should see. If you see something else, see
 3. **Expected:** NOT SCHEDULED, "calls to anyone but the test numbers are on hold until the release decision". The banner shows the release hold on. This proves a stranger can never be called by accident.
 
 ### T10. A real call to your test number (lead A)
-**Needs:** bridge running, all 2.2 settings, a time inside the window (weekdays 9am-5pm Melbourne in the pilot).
-1. Plan a call for **2 to 5 minutes from now** inside the window, type **First call**.
+**Needs:** backend, sales worker and bridge running, and all 2.2 settings. Any day, any time.
+
+**Do these last on lead A, because they change it for good:** "Please stop calling me" blocks `+61359111402` from all further calls, and "Not interested" moves the lead to **Lost**. Finish T12-T14 first.
+1. Plan a call for **at least 5 minutes from now**, type **First call**.
 2. Wait. **Expected:** the phone `+61359111402` rings. Tinara introduces herself, says why she is calling, and asks a short question.
 3. Try these in the conversation, one per call:
    - Say **"Yes, I'm interested"** → result **interested**, stage moves **Screen → Qualify**.
@@ -399,7 +418,7 @@ Tick each one. "Expected" is what you should see. If you see something else, see
    - Say **"Call me back next week"** → result **call back later**.
    - Hang up straight away → the call may show **Answered, but no result saved**: choose how it went and **Save result**.
 4. Open the lead. **Expected:** the call shows **Dialled / Answered**, **How it went** and a short summary, and **History** lists it.
-5. Plan a **second** call the same day. **Expected:** refused, "already been called today" (1 a day).
+5. Plan a **second** call the same day. **Expected:** it is accepted, because test numbers have no daily limit.
 
 ### T11. A call whose result is lost
 If a call shows **Unknown** (amber box): choose what happened in **Choose what happened**, **Set result**. **Expected:** the choice is kept and cannot be changed. It is never redialled.
@@ -410,18 +429,18 @@ If a call shows **Unknown** (amber box): choose what happened in **Choose what h
 3. (If it errors) the `add-sales-demo-slots.sql` script has not been run.
 
 ### T13. Demo link and practice workspace
-**Needs:** the HTTPS address (2.4), and a way to receive the link. Easiest: in the backend `.env` set `AI_SALES_MESSAGE_SENDER=live` and `AI_SALES_MESSAGE_TEST_EMAILS=<your own email>`, restart, so Tinara can email **only you**.
+**Needs:** the HTTPS address (2.4), and a way to receive the link. In the backend `.env` set `AI_SALES_MESSAGE_SENDER=live` and `AI_SALES_MESSAGE_TEST_EMAILS=desktopsky98@gmail.com`, then restart the backend and sales worker, so Tinara can email **only that address**.
 1. On a real call (T10) say you want to see how it works for missed calls. Tinara offers to send a link and asks for your email or number.
-2. **Expected:** the email arrives with a link like `https://.../demo?t=sdl1....&r=missed_calls`. The page opens on the matching screen.
+2. **Expected:** the email arrives at `desktopsky98@gmail.com` with a link like `https://.../demo?t=sdl1....&r=missed_calls`. The page opens on the matching screen.
 3. **Wrong person:** open the link, type a **different** email. **Expected:** refused, and the link is revoked (opening again fails).
-4. **Right person:** open a fresh link, type the **same** email you gave. **Expected:** the practice workspace opens. Seven tabs: Enquiry, Quotes, Inbox, Follow-ups, Accounts, Calendar, Overflow. Every "send" button says **Preview: nothing was sent**.
+4. **Right person:** open a fresh link, type `desktopsky98@gmail.com`. **Expected:** the practice workspace opens. Seven tabs: Enquiry, Quotes, Inbox, Follow-ups, Accounts, Calendar, Overflow. Every "send" button says **Preview: nothing was sent**.
 5. **Phone check:** open it on a phone and finish the task. **Expected:** refused ("use a computer"). Completion counts only from a desktop.
 6. **Desktop check:** on a computer finish the small task (for example, polish the reply and press the done button). **Expected:** the lead moves to **Demo**, and **Pilot controls, Numbers** counts one completed demo. Reporting it twice counts once.
 
 ### T14. Handoff card (lead drawer)
 1. Open lead A. Scroll to **Handoff to Trade**.
 2. Record **Demo agreed** with reason `Agreed on call`. **Expected:** state label updates; Tinara can still call.
-3. Record **Offer accepted** (confirm step) with reason `Signed verbally`. **Expected:** note "outreach stopped"; any new call plan is refused.
+3. On a spare lead (not lead A), record **Offer accepted** (confirm step) with reason `Signed verbally`. **Expected:** note "outreach stopped"; any new call plan is refused.
 4. The provisioning form appears only after billing is verified. You will not see it yet.
 
 ### T15. Pilot controls (super admin)
@@ -462,7 +481,7 @@ They prove the demo signing, wrong-person refusal, desktop-only completion, cale
 | Demo page says unavailable / 404 | `SALES_DEMO_ENABLED` not `true` in Trade, or demo events disabled in backend | Section 2.2, restart both |
 | Demo "completed" does nothing | The two `SALES_DEMO_EVENTS_SECRET` values differ, or you used a phone | Make them identical; use a computer |
 | Add demo time fails | `add-sales-demo-slots.sql` not run | Run it on staging |
-| Call never rings | Bridge not running, worker off, or the time is outside the window | Check `AI_SALES_WORKER_ENABLED`, bridge terminal, banner |
+| Call never rings | Sales worker or bridge not running, or the bridge's caller ID and AMI settings are blank | Run `npm run worker:sales:dev`, check section 2.2, check both terminals |
 | "No calendar is connected" | `AI_SALES_CALENDAR_PROVIDER` not set, or google/microsoft chosen without credentials | Use `internal` |
 
 ---
