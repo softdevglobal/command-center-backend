@@ -2,6 +2,7 @@ import { SmsServiceError, sendTextBeeSms } from "../../services/sms.service.js";
 import { normalizeEmail, normalizePhone } from "./phone.js";
 import { zeptoReminderMailer, type ReminderMailer } from "./reminder-mail.js";
 import type { MessageSender, MessageSendResult } from "./message-sender.js";
+import { renderDemoLinkEmail } from "./demo-email.js";
 
 /**
  * The production MessageSender: email through ZeptoMail (the system sender Command Center already uses) and SMS through
@@ -29,7 +30,6 @@ export function parseTestEmails(value: string | undefined): ReadonlySet<string> 
   return new Set((value ?? "").split(",").map(item => normalizeEmail(item)).filter((item): item is string => item !== null));
 }
 
-const escapeHtml = (value: string) => value.replace(/[&<>"']/g, character => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]!);
 const SEND_TIMEOUT_MS = 12_000;
 
 export function createLiveMessageSender(deps: {
@@ -62,7 +62,7 @@ export function createLiveMessageSender(deps: {
         if (!to) return { ok: false, code: "REJECTED" };
         if (config.releaseHold && !config.testEmails.has(to)) return { ok: false, code: "REJECTED" };
         result = await guard(async () => {
-          const delivery = await mailer({ to: [to], subject: "Your BMS Pro Trade demo", text, html: `<p>${escapeHtml(text).replace(/\n/g, "<br>")}</p>` });
+          const delivery = await mailer({ to: [to], subject: "Your BMS Pro Trade demo", text, html: renderDemoLinkEmail(text) });
           if (delivery.status === "accepted") return { ok: true };
           if (delivery.status === "not_configured") return { ok: false, code: "UNAVAILABLE" };
           return { ok: false, code: delivery.code === "EMAIL_UNREACHABLE" ? "UNKNOWN" : "REJECTED" };
