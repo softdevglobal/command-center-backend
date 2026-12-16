@@ -1,5 +1,4 @@
 import { dedicatedSecret } from "../../config/dedicated-secrets.js";
-import { normalizePhone } from "./phone.js";
 import { parseVerifiedRoutes, type DemoRoute } from "./demo-routes.js";
 import { parseHolidays, type HolidayCalendar, type WindowMode } from "./call-gates.js";
 
@@ -14,17 +13,15 @@ export type SalesConfig = {
   enabled: boolean;
   /** AI_SALES_TENANT_ID: the server decides the tenant, never the caller. */
   tenantId: string | null;
-  /** AI_SALES_TRADE_OUTBOUND_ENABLED: lets the worker ask the bridge to dial approved test calls. */
+  /** AI_SALES_TRADE_OUTBOUND_ENABLED: lets the worker ask the bridge to dial approved calls. */
   outboundEnabled: boolean;
-  /** AI_SALES_WORKER_ENABLED: runs follow-up reminders and approved test calls. */
+  /** AI_SALES_WORKER_ENABLED: runs follow-up reminders and approved calls. */
   workerEnabled: boolean;
-  /** AI_SALES_TRADE_TEST_NUMBERS: the only numbers a call plan may be approved for (comma separated), unless anyNumber is on. */
-  testNumbers: ReadonlySet<string>;
   /**
-   * AI_SALES_TRADE_ANY_NUMBER_ENABLED: a super admin may approve a call to any Australian number, not only the
-   * test numbers. Every other rule still applies to each call: a person approves it, calling hours in the
-   * business's time zone, blocked dates, the opt-out list and refused calls. Off by default, and ignored while the
-   * release hold is on.
+   * AI_SALES_TRADE_ANY_NUMBER_ENABLED: calls to phone numbers are switched on, so a super admin may approve a call to
+   * an Australian number. Every other rule still applies to each call: a person approves it, the release hold,
+   * calling hours in the contact's time zone, holidays and blocked dates, the Do Not Call Register check, the opt-out
+   * list and refused calls. There are no exceptions for any number. Off by default, and then no call can be approved.
    */
   anyNumber: boolean;
   /** AI_SALES_TRADE_BLOCKED_DATES: YYYY-MM-DD dates with no calls, such as public holidays. */
@@ -60,11 +57,11 @@ export type SalesConfig = {
   maxCallsPerLead: number;
   capWindowDays: number;
   maxCallsPerLeadPerDay: number;
-  /** AI_SALES_DNCR_MAX_AGE_DAYS: how old a Do Not Call Register check may be (default 30). Test numbers need none. */
+  /** AI_SALES_DNCR_MAX_AGE_DAYS: how old a Do Not Call Register check may be (default 30). Every number needs one. */
   dncrMaxAgeDays: number;
   /**
    * The release hold. On unless AI_SALES_RELEASE_HOLD=false AND AI_SALES_RELEASE_AUTH_REF names the owner's written
-   * release authorisation. While on, only the test numbers can be called, whatever anyNumber says.
+   * release authorisation. While on, no call is approved or dialled and no live message is sent, whatever anyNumber says.
    */
   releaseHold: boolean;
   releaseAuthRef: string | null;
@@ -155,7 +152,6 @@ export function salesConfig(env: Env = process.env): SalesConfig {
     tenantId: tenantId && /^[A-Za-z0-9_-]{1,80}$/.test(tenantId) ? tenantId : null,
     outboundEnabled: env.AI_SALES_TRADE_OUTBOUND_ENABLED === "true",
     workerEnabled: env.AI_SALES_WORKER_ENABLED === "true",
-    testNumbers: new Set(list(env.AI_SALES_TRADE_TEST_NUMBERS).map(normalizePhone).filter((phone): phone is string => phone !== null)),
     anyNumber: env.AI_SALES_TRADE_ANY_NUMBER_ENABLED === "true",
     blockedDates: new Set(list(env.AI_SALES_TRADE_BLOCKED_DATES).filter(date => /^\d{4}-\d{2}-\d{2}$/.test(date))),
     scopeSecret: dedicatedSecret("AI_SALES_TRADE_SCOPE_SECRET", env),

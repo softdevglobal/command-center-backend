@@ -3,7 +3,7 @@ import test from "node:test";
 import express from "express";
 import { createDemoSlotsAdmin } from "../src/modules/sales/demo-slots-admin.js";
 import { createInternalCalendar } from "../src/modules/sales/internal-calendar.js";
-import { createLiveMessageSender, messageSenderEnabled, parseTestEmails, type MessageSenderConfig } from "../src/modules/sales/live-message-sender.js";
+import { createLiveMessageSender, messageSenderEnabled, type MessageSenderConfig } from "../src/modules/sales/live-message-sender.js";
 import type { ReminderMail } from "../src/modules/sales/reminder-mail.js";
 import type { TradeSalesAuthorizer } from "../src/modules/sales/trade-auth.js";
 import { createTradeSalesRouter } from "../src/routes/sales/trade-sales.routes.js";
@@ -13,7 +13,7 @@ import { dialledCall, listen, salesFixture, TENANT } from "./helpers/sales-fixtu
 import { createMemorySlotStore } from "./helpers/memory-slot-store.js";
 import { SmsServiceError } from "../src/services/sms.service.js";
 
-const LIVE: MessageSenderConfig = { live: true, releaseHold: false, testNumbers: new Set(["+61412345678"]), testEmails: new Set(["test@example.com"]) };
+const LIVE: MessageSenderConfig = { live: true, releaseHold: false };
 
 function sender(config: Partial<MessageSenderConfig> = {}, overrides: { mailer?: (mail: ReminderMail) => Promise<{ status: "accepted" | "failed" | "not_configured"; code?: string }>; sms?: (input: { recipient: string; message: string }) => Promise<unknown> } = {}) {
   const sentMail: ReminderMail[] = [];
@@ -57,14 +57,13 @@ test("an accepted text goes to the normalised number", async () => {
   assert.deepEqual(sentSms, [{ recipient: "+61412345678", message: "Your demo link" }]);
 });
 
-test("while the release hold is on, only test numbers and listed test emails can be sent to", async () => {
+test("while the release hold is on, nothing is sent to anyone", async () => {
   const { live, sentMail, sentSms } = sender({ releaseHold: true });
   assert.deepEqual(await live.send({ channel: "sms", to: "+61499999999", text: "hi", key: "a" }), { ok: false, code: "REJECTED" });
   assert.deepEqual(await live.send({ channel: "email", to: "someone@customer.com", text: "hi", key: "b" }), { ok: false, code: "REJECTED" });
+  assert.deepEqual(await live.send({ channel: "sms", to: "+61412345678", text: "hi", key: "c" }), { ok: false, code: "REJECTED" });
+  assert.deepEqual(await live.send({ channel: "email", to: "test@example.com", text: "hi", key: "d" }), { ok: false, code: "REJECTED" });
   assert.equal(sentMail.length + sentSms.length, 0);
-  assert.deepEqual(await live.send({ channel: "sms", to: "+61412345678", text: "hi", key: "c" }), { ok: true });
-  assert.deepEqual(await live.send({ channel: "email", to: "test@example.com", text: "hi", key: "d" }), { ok: true });
-  assert.equal(sentMail.length + sentSms.length, 2);
 });
 
 test("a send that may or may not have gone is UNKNOWN, a refusal is REJECTED, a missing setup is UNAVAILABLE", async () => {
@@ -96,7 +95,6 @@ test("bad destinations and empty or very long text are rejected before anything 
   assert.deepEqual(await live.send({ channel: "sms", to: "+61412345678", text: "   ", key: "b3" }), { ok: false, code: "REJECTED" });
   assert.deepEqual(await live.send({ channel: "sms", to: "+61412345678", text: "x".repeat(1001), key: "b4" }), { ok: false, code: "REJECTED" });
   assert.equal(sentMail.length + sentSms.length, 0);
-  assert.equal(parseTestEmails("A@b.co, nope, c@d.org").size, 2);
 });
 
 // ---- The internal calendar through the real Sales service: Tinara offers, holds and books a staff-made time -----------

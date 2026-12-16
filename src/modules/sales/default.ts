@@ -8,7 +8,7 @@ import { noCalendar, type DemoCalendar } from "./demo-calendar.js";
 import { createGoogleCalendar, googleConfigFromEnv } from "./google-calendar.js";
 import { createInternalCalendar } from "./internal-calendar.js";
 import { createMicrosoftCalendar, microsoftConfigFromEnv } from "./microsoft-calendar.js";
-import { createLiveMessageSender, messageSenderEnabled, parseTestEmails } from "./live-message-sender.js";
+import { createLiveMessageSender, messageSenderEnabled } from "./live-message-sender.js";
 import { createSupabaseSlotStore } from "./slot-store.js";
 import { salesConfig } from "./config.js";
 import { zeptoReminderMailer } from "./reminder-mail.js";
@@ -64,10 +64,7 @@ export const salesService = createSalesService({
   calendar: providerCalendar,
   ...(messageSenderEnabled() ? {
     messageSender: createLiveMessageSender({
-      config: () => {
-        const config = salesConfig();
-        return { live: messageSenderEnabled(), releaseHold: config.releaseHold, testNumbers: config.testNumbers, testEmails: parseTestEmails(process.env.AI_SALES_MESSAGE_TEST_EMAILS) };
-      },
+      config: () => ({ live: messageSenderEnabled(), releaseHold: salesConfig().releaseHold }),
     }),
   } : {}),
 });

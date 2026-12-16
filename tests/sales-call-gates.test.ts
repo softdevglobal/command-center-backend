@@ -106,10 +106,10 @@ test("gate settings default to the strict pilot and ignore bad numbers", () => {
 
 const plan = (leadId: string, localDateTime: string) => ({ requestKey: randomUUID(), expectedLeadVersion: 1, localDateTime, timezone: "Australia/Sydney", reason: "Test call" });
 const approve = (fx: ReturnType<typeof salesFixture>, leadId: string, planId: string) =>
-  fx.service.admin.approvePlan(leadId, planId, { expectedLeadVersion: 1, testContactConfirmed: true }, STAFF);
+  fx.service.admin.approvePlan(leadId, planId, { expectedLeadVersion: 1 }, STAFF);
 
 test("a plan cannot be approved outside the window, on a holiday, or when the holiday calendar is missing", async () => {
-  const fx = salesFixture({ testNumbers: new Set<string>(), anyNumber: true, releaseHold: false });
+  const fx = salesFixture({  });
   const lead = await fx.createLead({ phone: "+61498765432" });
   for (const [local, code] of [["2026-12-07T21:00", "OUTSIDE_CALLING_WINDOW"], ["2026-12-12T11:00", "OUTSIDE_CALLING_WINDOW"]] as const) {
     const created = await fx.service.admin.createPlan(lead.id, plan(lead.id, local), STAFF);
@@ -126,7 +126,7 @@ test("a plan cannot be approved outside the window, on a holiday, or when the ho
 });
 
 test("the worker checks the window again at dispatch and stops a call that is now out of hours", async () => {
-  const fx = salesFixture({ testNumbers: new Set<string>(), anyNumber: true, releaseHold: false });
+  const fx = salesFixture({  });
   const { plan: approved } = await approvedPlan(fx, { phone: "+61498765432" });
   fx.setClock("2026-12-07T07:00:00.000Z"); // 18:00 in Sydney
   const bridge = fakeBridge();
@@ -137,31 +137,29 @@ test("the worker checks the window again at dispatch and stops a call that is no
   assert.equal(fx.state.plans.get(approved.id)!.state, "CANCELLED");
 });
 
-test("a test number can be approved and dialled at any time", async () => {
-  const fx = salesFixture({ holidays: EMPTY_CALENDAR });
+test("there is no exception to the calling hours: a Sunday-night plan is refused for every number", async () => {
+  const fx = salesFixture();
   const lead = await fx.createLead();
+  await recordDncr(fx, lead.phone);
   const created = await fx.service.admin.createPlan(lead.id, plan(lead.id, "2026-12-13T23:00"), STAFF); // Sunday night
-  await approve(fx, lead.id, created.callPlan.id);
-  fx.setClock("2026-12-13T12:00:00.000Z"); // 23:00 in Sydney
-  const bridge = fakeBridge();
-  assert.equal((await fx.service.worker.processDueCallPlans(bridge)).dialled, 1);
-  assert.equal(bridge.dials[0]!.dispatchBy, "2026-12-13T12:02:00.000Z");
+  await assert.rejects(approve(fx, lead.id, created.callPlan.id), rejectsWith("OUTSIDE_CALLING_WINDOW"));
+});
+
+test("with calls to phone numbers switched off, no call can be approved or dialled", async () => {
+  const fx = salesFixture({ anyNumber: false });
+  const lead = await fx.createLead();
+  await recordDncr(fx, lead.phone);
+  const created = await fx.service.admin.createPlan(lead.id, plan(lead.id, "2026-12-07T11:10"), STAFF);
+  await assert.rejects(approve(fx, lead.id, created.callPlan.id), rejectsWith("CALLS_NOT_OPEN"));
+  assert.equal((await fx.service.admin.callReadiness(lead.id)).hold?.code, "CALLS_NOT_OPEN");
 });
 
 test("a contact can be called again the same day", async () => {
-  const fx = salesFixture({ testNumbers: new Set<string>(), anyNumber: true, releaseHold: false, maxCallsPerLead: 1 });
+  const fx = salesFixture({ maxCallsPerLead: 1 });
   const { lead } = await approvedPlan(fx, { phone: "+61498765432" });
   assert.equal((await fx.service.worker.processDueCallPlans(fakeBridge())).dialled, 1);
   const again = await fx.service.admin.createPlan(lead.id, plan(lead.id, "2026-12-07T15:00"), STAFF);
-  await assert.doesNotReject(fx.service.admin.approvePlan(lead.id, again.callPlan.id, { expectedLeadVersion: 1, testContactConfirmed: true }, STAFF));
-});
-
-test("a test number can be called again the same day", async () => {
-  const fx = salesFixture({ maxCallsPerLead: 1 });
-  const { lead } = await approvedPlan(fx);
-  assert.equal((await fx.service.worker.processDueCallPlans(fakeBridge())).dialled, 1);
-  const again = await fx.service.admin.createPlan(lead.id, plan(lead.id, "2026-12-07T15:00"), STAFF);
-  await assert.doesNotReject(approve(fx, lead.id, again.callPlan.id));
+  await assert.doesNotReject(fx.service.admin.approvePlan(lead.id, again.callPlan.id, { expectedLeadVersion: 1 }, STAFF));
 });
 
 test("a blocked contact is listed, and a super admin can lift the block only with a note", async () => {
@@ -180,9 +178,9 @@ test("a blocked contact is listed, and a super admin can lift the block only wit
   await assert.rejects(fx.service.admin.removeSuppression(lead.id, { note: "Again" }, STAFF), { status: 409 });
 });
 
-test("a number that is not a test number needs a fresh, clear Do Not Call Register check to be approved", async () => {
+test("every number needs a fresh, clear Do Not Call Register check to be approved", async () => {
   const OTHER = "+61498765432";
-  const fx = salesFixture({ testNumbers: new Set<string>(), anyNumber: true, releaseHold: false });
+  const fx = salesFixture({  });
   const lead = await fx.createLead({ phone: OTHER });
   const created = await fx.service.admin.createPlan(lead.id, plan(lead.id, "2026-12-07T11:10"), STAFF);
   await assert.rejects(approve(fx, lead.id, created.callPlan.id), rejectsWith("DNCR_EVIDENCE_MISSING"));
@@ -197,7 +195,7 @@ test("a number that is not a test number needs a fresh, clear Do Not Call Regist
 
 test("a Do Not Call Register check recorded after approval still stops the call at dispatch", async () => {
   const OTHER = "+61498765432";
-  const fx = salesFixture({ testNumbers: new Set<string>(), anyNumber: true, releaseHold: false });
+  const fx = salesFixture({  });
   const { plan: approved } = await approvedPlan(fx, { phone: OTHER });
   await recordDncr(fx, OTHER, "registered", new Date(fx.now().getTime() + 1000).toISOString());
   const bridge = fakeBridge();
@@ -221,15 +219,16 @@ test("recording a Do Not Call Register check validates its input and stores only
   await assert.rejects(fx.service.admin.recordDncrCheck(lead.id, { result: "not_registered", reference: "future wash", checkedAt: "2030-01-01T00:00:00.000Z" }, STAFF), rejectsWith("CHECK_IN_FUTURE"));
 });
 
-test("the release hold turns off calls to non-test numbers even if they were approved earlier", async () => {
+test("the release hold stops calls even if they were approved earlier", async () => {
   const OTHER = "+61498765432";
-  const fx = salesFixture({ testNumbers: new Set<string>(), anyNumber: true, releaseHold: false });
+  const fx = salesFixture({  });
   const { plan: approved } = await approvedPlan(fx, { phone: OTHER });
   fx.setConfig({ releaseHold: true });
   const bridge = fakeBridge();
   await fx.service.worker.processDueCallPlans(bridge);
   assert.equal(bridge.dials.length, 0);
-  assert.equal(fx.state.plans.get(approved.id)!.resultCode, "NOT_ALLOWLISTED");
+  assert.equal(fx.state.plans.get(approved.id)!.resultCode, "RELEASE_HOLD");
+  assert.equal(fx.state.plans.get(approved.id)!.state, "CANCELLED");
 });
 
 test("every dial leaves an action receipt that follows its result, and the dispatch check records the suppression version", async () => {

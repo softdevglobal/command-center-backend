@@ -92,7 +92,8 @@ const createPlanSchema = z.object({
   mustAvoid: z.array(z.string().trim().min(1).max(160)).max(5).optional(),
   contextNote: z.string().trim().max(500).optional(),
 }).strict();
-const approvePlanSchema = z.object({ expectedLeadVersion: z.number().int().min(1), testContactConfirmed: z.literal(true) }).strict();
+// testContactConfirmed is still accepted (and ignored) so an older Trade version can approve calls.
+const approvePlanSchema = z.object({ expectedLeadVersion: z.number().int().min(1), testContactConfirmed: z.literal(true).optional() }).strict();
 const dncrCheckSchema = z.object({
   result: z.enum(DNCR_RESULTS),
   reference: z.string().trim().min(3).max(120),
@@ -335,14 +336,10 @@ export function createSalesService(deps: SalesDependencies) {
     };
   }
 
-  /** Only a test number can be called while the release hold is on, whatever the any-number switch says. */
-  const numbersOpen = (config: SalesConfig) => config.anyNumber && !config.releaseHold;
-
   /**
    * Every rule that can hold a call, in one place. Run when a plan is approved (for the planned time) and again at
    * dispatch (for now), so a rule that changed in between still stops the call. The first rule that fails wins, and
-   * a missing or stale input holds the call. Test numbers are the team's own contacts, not prospects, so they skip the
-   * calling window and holidays (they can be called at any time) and the Do Not Call Register check.
+   * a missing or stale input holds the call. Every number follows every rule; there are no exceptions.
    */
   async function callBlockedReason(
     tenantId: string, lead: LeadRecord, options: { at: Date; excludePlanId?: string } = { at: now() },
@@ -361,16 +358,14 @@ export function createSalesService(deps: SalesDependencies) {
     const email = lead.email ? normalizeEmail(lead.email) : null;
     if (email && await repo.isSuppressed(tenantId, "trade", emailHash(email))) return { code: "SUPPRESSED", message: "This contact asked not to be contacted." };
     if (await repo.getPermissionStatus(lead.id, "call") === "refused") return { code: "CALL_REFUSED", message: "This contact refused calls." };
-    const isTestNumber = config.testNumbers.has(lead.phone);
-    if (config.releaseHold && !isTestNumber) return { code: "RELEASE_HOLD", message: "Calls to anyone but the test numbers are on hold until the release decision." };
-    // The calling window protects real contacts. Test numbers can be called at any time. There is no limit on how often a contact is called.
-    if (!isTestNumber) {
-      const window = windowHold({ instant: options.at, timeZone: lead.timezone, mode: config.windowMode, blockedDates: config.blockedDates, calendar: config.holidays });
-      if (window) return window;
-      const check = await repo.latestDncrCheck(tenantId, hash);
-      const dncr = dncrHold({ evidence: check ? { result: check.result, checkedAt: check.checkedAt } : null, now: options.at, maxAgeDays: config.dncrMaxAgeDays });
-      if (dncr) return dncr;
-    }
+    if (config.releaseHold) return { code: "RELEASE_HOLD", message: "Calls are on hold until the release decision." };
+    if (!config.anyNumber) return { code: "CALLS_NOT_OPEN", message: "Calls to phone numbers are not switched on." };
+    // The calling window and the Do Not Call Register check apply to every number. There is no limit on how often a contact is called.
+    const window = windowHold({ instant: options.at, timeZone: lead.timezone, mode: config.windowMode, blockedDates: config.blockedDates, calendar: config.holidays });
+    if (window) return window;
+    const check = await repo.latestDncrCheck(tenantId, hash);
+    const dncr = dncrHold({ evidence: check ? { result: check.result, checkedAt: check.checkedAt } : null, now: options.at, maxAgeDays: config.dncrMaxAgeDays });
+    if (dncr) return dncr;
     return null;
   }
 
@@ -661,28 +656,23 @@ export function createSalesService(deps: SalesDependencies) {
       if (!callTypeAllowedFor(plan.callType, lead.stage)) {
         throw new SalesError(409, "CALL_TYPE_STAGE_CHANGED", `The lead is now at the ${lead.stage} stage, so a "${CALL_TYPE_CONFIG[plan.callType].label}" call no longer fits. Cancel this plan and create a new one.`);
       }
-      const config = deps.config();
-      if (!numbersOpen(config)) {
-        if (!config.testNumbers.size) throw new SalesError(403, "NO_TEST_NUMBERS", "No authorised test numbers are configured, so no call can be approved.");
-        if (!config.testNumbers.has(lead.phone)) throw new SalesError(403, "NOT_ALLOWLISTED", "Only an authorised test contact can be approved for a call.");
-      }
       // The rules are checked for the planned time. They are checked again, for that moment, when the call is dispatched.
       const blocked = await callBlockedReason(tenantId, lead, { at: new Date(plan.dueAt), excludePlanId: plan.id });
       if (blocked) throw new SalesError(403, blocked.code, blocked.message);
       if (new Date(plan.dueAt).getTime() <= now().getTime()) throw new SalesError(409, "PLAN_TIME_PASSED", "The planned time has passed. Cancel this plan and create a new one.");
-      // "TEST_APPROVED" means approved by a super admin. The database only dials plans with this value, so it
-      // is kept for calls to any number too; the audit entry records which rule allowed the number.
+      // "TEST_APPROVED" is the stored value for "approved by a super admin". The database only dials plans with this
+      // value, so the name stays; it no longer means a test number.
       const updated = await repo.updatePlan(tenantId, planId, ["PENDING_REVIEW"], {
         state: "APPROVED", eligibility: "TEST_APPROVED", approvedBy: actor.id, approvedAt: iso(), approvedLeadVersion: lead.version, updatedAt: iso(),
       });
       if (!updated) throw new SalesError(409, "PLAN_NOT_PENDING", "Only a plan waiting for review can be approved.");
-      await audit(tenantId, leadId, actor, "call_plan.approved", { planId, numbers: numbersOpen(config) ? "any" : "test" });
+      await audit(tenantId, leadId, actor, "call_plan.approved", { planId, numbers: "any" });
       return { callPlan: planDto(updated) };
     },
 
     /**
      * A person records what happened on a call whose result the bridge could not confirm (state UNKNOWN), for
-     * example after checking with the test contact or the phone system. Only an unknown result can be set,
+     * example after checking with the contact or the phone system. Only an unknown result can be set,
      * nothing is dialled, and a later result from the bridge does not change it.
      */
     async setPlanOutcome(leadId: string, planId: string, raw: unknown, actor: Actor) {
@@ -740,7 +730,7 @@ export function createSalesService(deps: SalesDependencies) {
       return {
         paused: stored.paused, updatedAt: stored.updatedAt || null,
         outboundEnabled: config.outboundEnabled, workerEnabled: config.workerEnabled,
-        testNumbersConfigured: config.testNumbers.size, anyNumber: config.anyNumber, bridgeConfigured: Boolean(config.bridgeUrl && config.controlSecret && config.scopeSecret),
+        anyNumber: config.anyNumber, bridgeConfigured: Boolean(config.bridgeUrl && config.controlSecret && config.scopeSecret),
         // Gate status for the Sales tab: what is holding calls right now.
         releaseHold: config.releaseHold, callingWindow: config.windowMode, campaignConfigured: Boolean(config.campaign), recordingMode: config.recordingMode,
         holidayYearsConfirmed: [...config.holidays.years].sort((a, b) => a - b),
@@ -960,13 +950,12 @@ export function createSalesService(deps: SalesDependencies) {
       const tenantId = tenant();
       const lead = await liveLead(tenantId, leadId);
       const config = deps.config();
-      const isTestNumber = config.testNumbers.has(lead.phone);
       const check = lead.phone ? await repo.latestDncrCheck(tenantId, phoneHash(lead.phone)) : null;
       const hold = await callBlockedReason(tenantId, lead, { at: now() });
       return {
-        ready: hold === null, hold, isTestNumber,
+        ready: hold === null, hold,
         dncr: check ? { result: check.result, checkedAt: check.checkedAt, reference: check.reference } : null,
-        dncrRequired: !isTestNumber,
+        dncrRequired: true,
       };
     },
 
@@ -1452,7 +1441,7 @@ export function createSalesService(deps: SalesDependencies) {
   }
 
   // -------------------------------------------------------------------------------------------------------
-  // Worker (step 09): follow-up reminders and approved test calls.
+  // Worker (step 09): follow-up reminders and approved calls.
 
   /**
    * Emails the Sales team once, when the task turns due (the status change above happens once per task).
@@ -1547,7 +1536,6 @@ export function createSalesService(deps: SalesDependencies) {
         const lead = await repo.getLead(plan.tenantId, plan.leadId);
         if (!lead || lead.deletedAt) { await stop("LEAD_DELETED", "CANCELLED"); continue; }
         if (plan.approvedLeadVersion !== lead.version) { await stop("LEAD_CHANGED_AFTER_APPROVAL"); continue; }
-        if (!numbersOpen(config) && !config.testNumbers.has(lead.phone)) { await stop("NOT_ALLOWLISTED"); continue; }
         const checkedVersion = await repo.suppressionVersion(plan.tenantId, "trade");
         const blocked = await callBlockedReason(plan.tenantId, lead, { at: now(), excludePlanId: plan.id });
         if (blocked) { await stop(blocked.code, "CANCELLED"); continue; }
@@ -1574,8 +1562,7 @@ export function createSalesService(deps: SalesDependencies) {
           await audit(plan.tenantId, plan.leadId, { type: "system", id: "sales-worker" }, "call_plan.stopped", { planId: plan.id, code: late.code });
           continue;
         }
-        // A test number has no calling window, so only the 2 minute queue limit applies to it.
-        const closesAt = config.testNumbers.has(lead.phone) ? null : windowClosesAt(now(), lead.timezone, config.windowMode);
+        const closesAt = windowClosesAt(now(), lead.timezone, config.windowMode);
         const scopeToken = createScopeToken({ product: "trade", tenantId: plan.tenantId, leadId: lead.id, planId: plan.id, callId, phone: lead.phone }, config.scopeSecret, now());
         const result = await bridge.dial({ id: plan.id, leadId: lead.id, callId, number: lead.phone, contactName: lead.contactName.slice(0, 120), scopeToken, callType: plan.callType, suppressionVersion: dispatchVersion,
           // Last-mile check inside the bridge: it refuses the call after this time, which is never later than 2 minutes from

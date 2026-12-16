@@ -19,10 +19,10 @@ export const MONDAY_MORNING = "2026-12-07T00:00:00.000Z";
 export function testConfig(overrides: Partial<SalesConfig> = {}): SalesConfig {
   return {
     product: "trade", enabled: true, tenantId: TENANT, outboundEnabled: true, workerEnabled: true,
-    testNumbers: new Set([TEST_PHONE]), anyNumber: false, blockedDates: new Set(),
+    anyNumber: true, blockedDates: new Set(),
     scopeSecret: "scope-secret-for-tests-only-0123456789abcdef", controlSecret: "control-secret-for-tests-only-0123456789ab",
     bridgeUrl: "https://bridge.example.test", eventsEnabled: true, eventsSecret: "events-secret-for-tests-only-0123456789abc",
-    reminderEmails: [], windowMode: "pilot", holidays: parseHolidays("", "2026,2027"), maxCallsPerLead: 3, capWindowDays: 7, maxCallsPerLeadPerDay: 1, dncrMaxAgeDays: 30, releaseHold: true, releaseAuthRef: null, recordingMode: "off", recordingApprovalRef: null, campaign: { businessName: "BMS Pro Trade Pty Ltd", returnContact: "1300 000 000", complaintsContact: "complaints@example.test" }, verifiedRoutes: new Set(), tradeSalesUrl: "https://trade.example.test/dashboard/sales",
+    reminderEmails: [], windowMode: "pilot", holidays: parseHolidays("", "2026,2027"), maxCallsPerLead: 3, capWindowDays: 7, maxCallsPerLeadPerDay: 1, dncrMaxAgeDays: 30, releaseHold: false, releaseAuthRef: "Test release authorisation", recordingMode: "off", recordingApprovalRef: null, campaign: { businessName: "BMS Pro Trade Pty Ltd", returnContact: "1300 000 000", complaintsContact: "complaints@example.test" }, verifiedRoutes: new Set(), tradeSalesUrl: "https://trade.example.test/dashboard/sales",
     demoLinksEnabled: true, demoLinkSecret: "demo-link-secret-for-tests-only-0123456789ab", demoBaseUrl: "https://demo.example.test/start",
     demoLinkTtlHours: 72, demoEventsEnabled: true, demoEventsSecret: "demo-events-secret-for-tests-only-0123456789", calendarProvider: "fake", demoHoldMinutes: 10, provisionEnabled: true, provisionResolvedSecret: "provision-secret-for-tests-only-0123456789a",
     ...overrides,
@@ -89,9 +89,9 @@ export async function approvedPlan(fx: ReturnType<typeof salesFixture>, lead: Re
   const { callPlan } = await fx.service.admin.createPlan(created.id, {
     requestKey: randomUUID(), expectedLeadVersion: created.version, localDateTime: "2026-12-07T11:10", timezone: "Australia/Sydney", reason: "Test call",
   }, STAFF);
-  // A number that is not a test number needs a Do Not Call Register check on record before it can be approved.
-  if (!fx.config().testNumbers.has(created.phone)) await recordDncr(fx, created.phone);
-  await fx.service.admin.approvePlan(created.id, callPlan.id, { expectedLeadVersion: created.version, testContactConfirmed: true }, STAFF);
+  // Every number needs a Do Not Call Register check on record before it can be approved.
+  await recordDncr(fx, created.phone);
+  await fx.service.admin.approvePlan(created.id, callPlan.id, { expectedLeadVersion: created.version }, STAFF);
   fx.setClock("2026-12-07T00:10:00.000Z");
   return { lead: created, plan: callPlan };
 }

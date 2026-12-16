@@ -7,7 +7,7 @@ import {
 import { SalesError } from "../src/modules/sales/errors.js";
 import { verifyScopeToken } from "../src/modules/sales/scope-token.js";
 import { SALES_STAGES } from "../src/modules/sales/stages.js";
-import { fakeBridge, salesFixture, STAFF } from "./helpers/sales-fixture.js";
+import { fakeBridge, recordDncr, salesFixture, STAFF } from "./helpers/sales-fixture.js";
 
 const rejectsWith = (code: string) => (error: unknown) => error instanceof SalesError && error.code === code;
 const basePlan = () => ({ requestKey: randomUUID(), expectedLeadVersion: 1, localDateTime: "2026-12-07T15:00", timezone: "Australia/Sydney", reason: "Follow up" });
@@ -79,7 +79,7 @@ test("approval is refused when the lead moved to a stage the call type no longer
   const { callPlan } = await fx.service.admin.createPlan(lead.id, { ...basePlan(), callType: "intro" }, STAFF);
   const moved = await fx.service.admin.updateLead(lead.id, { expectedVersion: 1, stage: "qualify", stageReason: "Spoke by phone" }, STAFF);
   await assert.rejects(
-    fx.service.admin.approvePlan(lead.id, callPlan.id, { expectedLeadVersion: moved.lead.version, testContactConfirmed: true }, STAFF),
+    fx.service.admin.approvePlan(lead.id, callPlan.id, { expectedLeadVersion: moved.lead.version }, STAFF),
     rejectsWith("CALL_TYPE_STAGE_CHANGED"),
   );
 });
@@ -90,7 +90,8 @@ test("Tinara reads the brief through get_lead_context, with answers already know
   const { callPlan } = await fx.service.admin.createPlan(lead.id, {
     ...basePlan(), localDateTime: "2026-12-07T11:10", callType: "intro", conversationStyle: "consultative", talkingPoints: ["Uses paper job sheets"],
   }, STAFF);
-  await fx.service.admin.approvePlan(lead.id, callPlan.id, { expectedLeadVersion: 1, testContactConfirmed: true }, STAFF);
+  await recordDncr(fx, lead.phone);
+  await fx.service.admin.approvePlan(lead.id, callPlan.id, { expectedLeadVersion: 1 }, STAFF);
   fx.setClock("2026-12-07T00:10:00.000Z");
   const bridge = fakeBridge();
   await fx.service.worker.processDueCallPlans(bridge);

@@ -9,8 +9,7 @@ import { renderDemoLinkEmail } from "./demo-email.js";
  * TextBee (the SMS gateway the Command Center SMS inbox already uses). Both are existing services; nothing new is connected.
  *
  * Off by default. AI_SALES_MESSAGE_SENDER=live turns it on; without it default.ts passes no sender, the call tools say
- * the link could not be confirmed, and a person sends it. While the release hold is on (calls only to test numbers), the
- * sender also refuses any destination that is not a test number (SMS) or listed in AI_SALES_MESSAGE_TEST_EMAILS (email).
+ * the link could not be confirmed, and a person sends it. While the release hold is on, it sends nothing at all.
  *
  * "ok" means the provider accepted the message. A network failure or a timeout is UNKNOWN, never ok, so Tinara never says
  * a link was sent that may not have been.
@@ -18,16 +17,10 @@ import { renderDemoLinkEmail } from "./demo-email.js";
 export type MessageSenderConfig = {
   live: boolean;
   releaseHold: boolean;
-  testNumbers: ReadonlySet<string>;
-  testEmails: ReadonlySet<string>;
 };
 
 export function messageSenderEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return env.AI_SALES_MESSAGE_SENDER === "live";
-}
-
-export function parseTestEmails(value: string | undefined): ReadonlySet<string> {
-  return new Set((value ?? "").split(",").map(item => normalizeEmail(item)).filter((item): item is string => item !== null));
 }
 
 const SEND_TIMEOUT_MS = 12_000;
@@ -46,6 +39,7 @@ export function createLiveMessageSender(deps: {
     async send(input) {
       const config = deps.config();
       if (!config.live) return { ok: false, code: "UNAVAILABLE" };
+      if (config.releaseHold) return { ok: false, code: "REJECTED" };
       const earlier = done.get(input.key);
       if (earlier) return earlier;
       const text = input.text.trim();
@@ -55,12 +49,10 @@ export function createLiveMessageSender(deps: {
       if (input.channel === "sms") {
         const to = normalizePhone(input.to);
         if (!to) return { ok: false, code: "REJECTED" };
-        if (config.releaseHold && !config.testNumbers.has(to)) return { ok: false, code: "REJECTED" };
         result = await guard(async () => { await sms({ recipient: to, message: text }); return { ok: true }; });
       } else {
         const to = normalizeEmail(input.to);
         if (!to) return { ok: false, code: "REJECTED" };
-        if (config.releaseHold && !config.testEmails.has(to)) return { ok: false, code: "REJECTED" };
         result = await guard(async () => {
           const delivery = await mailer({ to: [to], subject: "Your BMS Pro Trade demo", text, html: renderDemoLinkEmail(text) });
           if (delivery.status === "accepted") return { ok: true };

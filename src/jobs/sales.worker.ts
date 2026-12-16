@@ -1,5 +1,5 @@
 // Sales worker (docs/sales-agent-steps/09): turns due follow-ups into reminders, and dials approved
-// Trade test calls through the voice bridge when outbound calling is enabled. Run it as its own process:
+// Trade sales calls through the voice bridge when outbound calling is enabled. Run it as its own process:
 //   npm run worker:sales
 // It does nothing unless AI_SALES_WORKER_ENABLED=true.
 import "../dotenv-quiet-preflight.js";

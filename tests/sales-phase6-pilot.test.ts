@@ -79,7 +79,7 @@ test("a setup answer naming the wrong prospect raises a tenant leak stop", async
 });
 
 test("release readiness needs every sign-off, no open stop and the owner's authorisation, and never lifts the hold", async () => {
-  const fx = salesFixture();
+  const fx = salesFixture({ releaseHold: true, releaseAuthRef: null });
   const start = await fx.service.admin.releaseReadiness();
   assert.equal(start.ready, false);
   assert.equal(start.releaseHoldOn, true);

@@ -50,26 +50,27 @@ test("an approved plan is dialled once, with a token bound to its lead, plan and
   assert.equal(stored.callId, dial.callId);
 });
 
-test("with calls to any number on, the worker dials an approved number that is not on the test list, and still checks the other rules", async () => {
+test("the worker dials an approved number, and still checks the other rules", async () => {
   const OTHER = "+61498765432";
-  const fx = salesFixture({ testNumbers: new Set(), anyNumber: true, releaseHold: false });
+  const fx = salesFixture();
   const { plan } = await approvedPlan(fx, { phone: OTHER });
   const bridge = fakeBridge();
   assert.equal((await fx.service.worker.processDueCallPlans(bridge)).dialled, 1);
   assert.equal(bridge.dials[0]!.number, OTHER);
   assert.equal(fx.state.plans.get(plan.id)!.state, "ANSWERED");
 
-  // Turning it off again stops plans that were approved under it.
-  const off = salesFixture({ testNumbers: new Set(), anyNumber: true, releaseHold: false });
+  // Switching calls off stops plans that were approved earlier.
+  const off = salesFixture();
   const second = await approvedPlan(off, { phone: OTHER });
   off.setConfig({ anyNumber: false });
   const offBridge = fakeBridge();
   assert.equal((await off.service.worker.processDueCallPlans(offBridge)).stopped, 1);
   assert.equal(offBridge.dials.length, 0);
-  assert.equal(off.state.plans.get(second.plan.id)!.resultCode, "NOT_ALLOWLISTED");
+  assert.equal(off.state.plans.get(second.plan.id)!.resultCode, "CALLS_NOT_OPEN");
+  assert.equal(off.state.plans.get(second.plan.id)!.state, "CANCELLED");
 
   // An opt-out still stops the call.
-  const optedOut = salesFixture({ testNumbers: new Set(), anyNumber: true, releaseHold: false });
+  const optedOut = salesFixture();
   const third = await approvedPlan(optedOut, { phone: OTHER });
   await optedOut.repository.insertSuppression({ tenantId: TENANT, product: "trade", phoneHash: phoneHash(OTHER), reason: "opt_out" });
   const optedOutBridge = fakeBridge();
@@ -95,7 +96,8 @@ test("a busy bridge puts the plan back without dialling, and a later pass tries 
 test("every rule is checked again just before dialling", async () => {
   const cases: [string, (fx: ReturnType<typeof salesFixture>, leadId: string) => Promise<void>, string, string][] = [
     ["lead edited after approval", async (fx, leadId) => { fx.state.leads.get(leadId)!.version++; }, "FAILED", "LEAD_CHANGED_AFTER_APPROVAL"],
-    ["number removed from the test list", async fx => { fx.setConfig({ testNumbers: new Set() }); }, "FAILED", "NOT_ALLOWLISTED"],
+    ["calls switched off", async fx => { fx.setConfig({ anyNumber: false }); }, "CANCELLED", "CALLS_NOT_OPEN"],
+    ["release hold turned on", async fx => { fx.setConfig({ releaseHold: true }); }, "CANCELLED", "RELEASE_HOLD"],
     ["number suppressed", async fx => { await fx.repository.insertSuppression({ tenantId: TENANT, product: "trade", phoneHash: phoneHash(TEST_PHONE), reason: "opt_out" }); }, "CANCELLED", "SUPPRESSED"],
     ["more than two hours late", async fx => { fx.advance(3 * 60 * 60_000); }, "FAILED", "PLAN_EXPIRED"],
     ["lead deleted", async (fx, leadId) => { fx.state.leads.get(leadId)!.deletedAt = fx.now().toISOString(); }, "CANCELLED", "LEAD_DELETED"],

@@ -5,7 +5,7 @@ import { decideHandoffMove } from "../src/modules/sales/handoff.js";
 import type { ProvisionRequest, ProvisionSender } from "../src/modules/sales/provision.js";
 import { verifyScopeToken } from "../src/modules/sales/scope-token.js";
 import { createProvisionResolvedRouter, signSalesEvent } from "../src/routes/sales/sales-events.routes.js";
-import { dialledCall, listen, MONDAY_MORNING, salesFixture, STAFF, TENANT } from "./helpers/sales-fixture.js";
+import { dialledCall, listen, MONDAY_MORNING, recordDncr, salesFixture, STAFF, TENANT } from "./helpers/sales-fixture.js";
 import { fakeCalendar } from "./helpers/fake-calendar.js";
 
 const rejects = (code: string) => (error: unknown) => (error as { code?: string }).code === code;
@@ -55,7 +55,8 @@ test("accepting an offer stops outreach: plans and follow-ups are cancelled, lin
   const { fx } = setup();
   const created = await fx.createLead();
   const { callPlan } = await fx.service.admin.createPlan(created.id, { requestKey: crypto.randomUUID(), expectedLeadVersion: created.version, localDateTime: "2026-12-07T11:10", timezone: "Australia/Sydney", reason: "Test call" }, STAFF);
-  await fx.service.admin.approvePlan(created.id, callPlan.id, { expectedLeadVersion: created.version, testContactConfirmed: true }, STAFF);
+  await recordDncr(fx, created.phone);
+  await fx.service.admin.approvePlan(created.id, callPlan.id, { expectedLeadVersion: created.version }, STAFF);
   await fx.service.admin.setHandoff(created.id, { state: "offer_accepted", reason: "Agreed" }, STAFF);
   assert.equal((await fx.repository.getPlan(TENANT, callPlan.id))!.state, "CANCELLED");
   assert.equal((await fx.repository.getPlan(TENANT, callPlan.id))!.resultCode, "CONVERTED");
@@ -70,7 +71,8 @@ test("a converted lead is not dialled even if a plan slipped through", async () 
   const { fx } = setup();
   const created = await fx.createLead();
   const { callPlan } = await fx.service.admin.createPlan(created.id, { requestKey: crypto.randomUUID(), expectedLeadVersion: created.version, localDateTime: "2026-12-07T11:10", timezone: "Australia/Sydney", reason: "Test call" }, STAFF);
-  await fx.service.admin.approvePlan(created.id, callPlan.id, { expectedLeadVersion: created.version, testContactConfirmed: true }, STAFF);
+  await recordDncr(fx, created.phone);
+  await fx.service.admin.approvePlan(created.id, callPlan.id, { expectedLeadVersion: created.version }, STAFF);
   // Sets the state directly, as a near-simultaneous change would, without the cleanup.
   await fx.repository.saveHandoff({ leadId: created.id, tenantId: TENANT, state: "offer_accepted", updatedBy: "t", updatedAt: MONDAY_MORNING }, null);
   fx.setClock("2026-12-07T00:10:00.000Z");

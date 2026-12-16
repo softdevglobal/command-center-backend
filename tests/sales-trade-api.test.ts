@@ -88,8 +88,11 @@ test("call plans: create, list, approve, cancel and delete through the API", asy
     assert.deepEqual(Object.keys(plan).sort(), ["callResult", "callType", "contextNote", "conversationStyle", "dialled", "dueAt", "eligibility", "id", "mustAvoid", "objective", "reason", "resultCode", "state", "talkingPoints", "timezone"]);
     assert.equal(plan.callResult, null);
     assert.equal((await request("GET", `/leads/${lead.id}/call-plans`)).body.callPlans.length, 1);
-    assert.equal((await request("POST", `/leads/${lead.id}/call-plans/${plan.id}/approve`, { expectedLeadVersion: 1 })).status, 400);
-    const approved = await request("POST", `/leads/${lead.id}/call-plans/${plan.id}/approve`, { expectedLeadVersion: 1, testContactConfirmed: true });
+    assert.equal((await request("POST", `/leads/${lead.id}/call-plans/${plan.id}/approve`, { expectedLeadVersion: 1, extra: true })).status, 400);
+    const unchecked = await request("POST", `/leads/${lead.id}/call-plans/${plan.id}/approve`, { expectedLeadVersion: 1 });
+    assert.deepEqual([unchecked.status, unchecked.body.code], [403, "DNCR_EVIDENCE_MISSING"], "every number needs a Do Not Call Register check");
+    assert.equal((await request("POST", `/leads/${lead.id}/dncr-check`, { result: "not_registered", reference: "Wash 2026-12-07" })).status, 201);
+    const approved = await request("POST", `/leads/${lead.id}/call-plans/${plan.id}/approve`, { expectedLeadVersion: 1 });
     assert.equal(approved.body.callPlan.state, "APPROVED");
     const early = await request("POST", `/leads/${lead.id}/call-plans/${plan.id}/outcome`, { outcome: "ANSWERED", confirmed: true });
     assert.deepEqual([early.status, early.body.code], [409, "PLAN_RESULT_KNOWN"], "only an unknown result can be set");
@@ -105,7 +108,7 @@ test("settings, pause and the due follow-ups list", async () => {
   const { request, close } = await api();
   try {
     const settings = await request("GET", "/settings");
-    assert.deepEqual(settings.body, { paused: false, updatedAt: null, outboundEnabled: true, workerEnabled: true, testNumbersConfigured: 1, anyNumber: false, bridgeConfigured: true, releaseHold: true, callingWindow: "pilot", campaignConfigured: true, recordingMode: "off", holidayYearsConfirmed: [2026, 2027], calendarProvider: "fake", demoLinksEnabled: true });
+    assert.deepEqual(settings.body, { paused: false, updatedAt: null, outboundEnabled: true, workerEnabled: true, anyNumber: true, bridgeConfigured: true, releaseHold: false, callingWindow: "pilot", campaignConfigured: true, recordingMode: "off", holidayYearsConfirmed: [2026, 2027], calendarProvider: "fake", demoLinksEnabled: true });
     assert.equal((await request("POST", "/settings/pause", { paused: true })).body.paused, true);
     assert.equal((await request("POST", "/settings/pause", { paused: "yes" })).status, 400);
     assert.deepEqual((await request("GET", "/tasks")).body, { tasks: [] });

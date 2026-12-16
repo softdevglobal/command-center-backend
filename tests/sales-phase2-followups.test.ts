@@ -38,12 +38,11 @@ test("every dial tells the bridge to keep no recording details unless recording 
 });
 
 test("a plan dispatched just before the window closes gets a deadline no later than the close", async () => {
-  // A real contact: test numbers have no calling window, so no closing time applies to them.
-  const fx = salesFixture({ testNumbers: new Set<string>(), anyNumber: true, releaseHold: false });
+  const fx = salesFixture();
   const created = await fx.createLead({ phone: "+61498765432" });
   await recordDncr(fx, "+61498765432", "not_registered", at("2026-12-07T11:00").toISOString());
   const { callPlan } = await fx.service.admin.createPlan(created.id, { requestKey: randomUUID(), expectedLeadVersion: 1, localDateTime: "2026-12-07T16:59", timezone: "Australia/Sydney", reason: "Late test" }, STAFF);
-  await fx.service.admin.approvePlan(created.id, callPlan.id, { expectedLeadVersion: 1, testContactConfirmed: true }, STAFF);
+  await fx.service.admin.approvePlan(created.id, callPlan.id, { expectedLeadVersion: 1 }, STAFF);
   fx.setClock(new Date(at("2026-12-07T16:59").getTime() + 30_000));
   const bridge = fakeBridge();
   await fx.service.worker.processDueCallPlans(bridge);
@@ -119,7 +118,7 @@ test("message rules: a requested message needs a destination and no opt-out; mar
 
 test("call readiness reports the hold and the Do Not Call Register evidence for the lead", async () => {
   const OTHER = "+61498765432";
-  const fx = salesFixture({ testNumbers: new Set<string>(), anyNumber: true, releaseHold: false });
+  const fx = salesFixture();
   const lead = await fx.createLead({ phone: OTHER });
   const before = await fx.service.admin.callReadiness(lead.id);
   assert.deepEqual([before.ready, before.hold?.code, before.dncr, before.dncrRequired], [false, "DNCR_EVIDENCE_MISSING", null, true]);
