@@ -193,6 +193,38 @@ test("every number needs a fresh, clear Do Not Call Register check to be approve
   assert.equal((await approve(fx, lead.id, created.callPlan.id)).callPlan.state, "APPROVED");
 });
 
+test("with the check switched off a number is called without a check, but a saved 'registered' result still stops it", async () => {
+  const OTHER = "+61498765432";
+  const fx = salesFixture({ dncrRequired: false });
+  const lead = await fx.createLead({ phone: OTHER });
+  const before = await fx.service.admin.callReadiness(lead.id);
+  assert.deepEqual([before.ready, before.hold, before.dncr, before.dncrRequired], [true, null, null, false]);
+  const created = await fx.service.admin.createPlan(lead.id, plan(lead.id, "2026-12-07T11:10"), STAFF);
+  assert.equal((await approve(fx, lead.id, created.callPlan.id)).callPlan.state, "APPROVED");
+
+  const other = await fx.createLead({ phone: "+61491570156" });
+  await recordDncr(fx, "+61491570156", "registered");
+  const blocked = await fx.service.admin.createPlan(other.id, plan(other.id, "2026-12-07T11:10"), STAFF);
+  await assert.rejects(approve(fx, other.id, blocked.callPlan.id), rejectsWith("DNCR_REGISTERED"));
+  const old = new Date(fx.now().getTime() - 400 * 24 * 3600_000).toISOString();
+  const third = await fx.createLead({ phone: "+61491570157" });
+  await recordDncr(fx, "+61491570157", "not_registered", old);
+  const stale = await fx.service.admin.createPlan(third.id, plan(third.id, "2026-12-07T11:10"), STAFF);
+  assert.equal((await approve(fx, third.id, stale.callPlan.id)).callPlan.state, "APPROVED", "an old clear check does not hold the call");
+
+  fx.setClock("2026-12-07T00:10:00.000Z");
+  const bridge = fakeBridge();
+  await fx.service.worker.processDueCallPlans(bridge);
+  await fx.service.worker.processDueCallPlans(bridge); // one call per tick
+  assert.equal(bridge.dials.length, 2, "both approved calls are dialled, one with no check on record");
+});
+
+test("the Do Not Call check is required unless the server setting is exactly false", () => {
+  assert.equal(salesConfig({}).dncrRequired, true);
+  assert.equal(salesConfig({ AI_SALES_DNCR_CHECK_REQUIRED: "no" }).dncrRequired, true);
+  assert.equal(salesConfig({ AI_SALES_DNCR_CHECK_REQUIRED: "false" }).dncrRequired, false);
+});
+
 test("a Do Not Call Register check recorded after approval still stops the call at dispatch", async () => {
   const OTHER = "+61498765432";
   const fx = salesFixture({  });

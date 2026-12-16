@@ -57,8 +57,14 @@ export type SalesConfig = {
   maxCallsPerLead: number;
   capWindowDays: number;
   maxCallsPerLeadPerDay: number;
-  /** AI_SALES_DNCR_MAX_AGE_DAYS: how old a Do Not Call Register check may be (default 30). Every number needs one. */
+  /** AI_SALES_DNCR_MAX_AGE_DAYS: how old a Do Not Call Register check may be (default 30). */
   dncrMaxAgeDays: number;
+  /**
+   * AI_SALES_DNCR_CHECK_REQUIRED. On (the default): a number needs a recent Do Not Call Register check before it is
+   * called. "false" lets a number be called without a check on record. A saved check that says the number is on the
+   * register still stops the call either way.
+   */
+  dncrRequired: boolean;
   /**
    * The release hold. On unless AI_SALES_RELEASE_HOLD=false AND AI_SALES_RELEASE_AUTH_REF names the owner's written
    * release authorisation. While on, no call is approved or dialled and no live message is sent, whatever anyNumber says.
@@ -168,6 +174,7 @@ export function salesConfig(env: Env = process.env): SalesConfig {
     capWindowDays: positiveInt(env.AI_SALES_CAP_WINDOW_DAYS, 7, 90),
     maxCallsPerLeadPerDay: positiveInt(env.AI_SALES_MAX_CALLS_PER_LEAD_PER_DAY, 1, 5),
     dncrMaxAgeDays: positiveInt(env.AI_SALES_DNCR_MAX_AGE_DAYS, 30, 365),
+    dncrRequired: env.AI_SALES_DNCR_CHECK_REQUIRED !== "false",
     releaseHold: !(env.AI_SALES_RELEASE_HOLD === "false" && Boolean(plainLine(env.AI_SALES_RELEASE_AUTH_REF))),
     releaseAuthRef: plainLine(env.AI_SALES_RELEASE_AUTH_REF),
     recordingMode: env.AI_SALES_RECORDING_MODE === "on" && Boolean(plainLine(env.AI_SALES_RECORDING_APPROVAL_REF)) ? "on" : "off",

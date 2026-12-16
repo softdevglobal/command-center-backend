@@ -108,7 +108,7 @@ test("settings, pause and the due follow-ups list", async () => {
   const { request, close } = await api();
   try {
     const settings = await request("GET", "/settings");
-    assert.deepEqual(settings.body, { paused: false, updatedAt: null, outboundEnabled: true, workerEnabled: true, anyNumber: true, bridgeConfigured: true, releaseHold: false, callingWindow: "pilot", campaignConfigured: true, recordingMode: "off", holidayYearsConfirmed: [2026, 2027], calendarProvider: "fake", demoLinksEnabled: true });
+    assert.deepEqual(settings.body, { paused: false, updatedAt: null, outboundEnabled: true, workerEnabled: true, anyNumber: true, bridgeConfigured: true, releaseHold: false, callingWindow: "pilot", campaignConfigured: true, recordingMode: "off", holidayYearsConfirmed: [2026, 2027], dncrRequired: true, calendarProvider: "fake", demoLinksEnabled: true });
     assert.equal((await request("POST", "/settings/pause", { paused: true })).body.paused, true);
     assert.equal((await request("POST", "/settings/pause", { paused: "yes" })).status, 400);
     assert.deepEqual((await request("GET", "/tasks")).body, { tasks: [] });

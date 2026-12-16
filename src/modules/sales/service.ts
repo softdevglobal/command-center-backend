@@ -339,7 +339,7 @@ export function createSalesService(deps: SalesDependencies) {
   /**
    * Every rule that can hold a call, in one place. Run when a plan is approved (for the planned time) and again at
    * dispatch (for now), so a rule that changed in between still stops the call. The first rule that fails wins, and
-   * a missing or stale input holds the call. Every number follows every rule; there are no exceptions.
+   * a missing or stale input holds the call. Every number follows the same rules; there are no exceptions.
    */
   async function callBlockedReason(
     tenantId: string, lead: LeadRecord, options: { at: Date; excludePlanId?: string } = { at: now() },
@@ -360,12 +360,17 @@ export function createSalesService(deps: SalesDependencies) {
     if (await repo.getPermissionStatus(lead.id, "call") === "refused") return { code: "CALL_REFUSED", message: "This contact refused calls." };
     if (config.releaseHold) return { code: "RELEASE_HOLD", message: "Calls are on hold until the release decision." };
     if (!config.anyNumber) return { code: "CALLS_NOT_OPEN", message: "Calls to phone numbers are not switched on." };
-    // The calling window and the Do Not Call Register check apply to every number. There is no limit on how often a contact is called.
+    // The calling window applies to every number. There is no limit on how often a contact is called.
     const window = windowHold({ instant: options.at, timeZone: lead.timezone, mode: config.windowMode, blockedDates: config.blockedDates, calendar: config.holidays });
     if (window) return window;
     const check = await repo.latestDncrCheck(tenantId, hash);
-    const dncr = dncrHold({ evidence: check ? { result: check.result, checkedAt: check.checkedAt } : null, now: options.at, maxAgeDays: config.dncrMaxAgeDays });
-    if (dncr) return dncr;
+    if (config.dncrRequired) {
+      const dncr = dncrHold({ evidence: check ? { result: check.result, checkedAt: check.checkedAt } : null, now: options.at, maxAgeDays: config.dncrMaxAgeDays });
+      if (dncr) return dncr;
+    } else if (check?.result === "registered") {
+      // No check is needed, but a saved check that found the number on the register still stops the call.
+      return { code: "DNCR_REGISTERED", message: "This number is on the Do Not Call Register." };
+    }
     return null;
   }
 
@@ -734,6 +739,7 @@ export function createSalesService(deps: SalesDependencies) {
         // Gate status for the Sales tab: what is holding calls right now.
         releaseHold: config.releaseHold, callingWindow: config.windowMode, campaignConfigured: Boolean(config.campaign), recordingMode: config.recordingMode,
         holidayYearsConfirmed: [...config.holidays.years].sort((a, b) => a - b),
+        dncrRequired: config.dncrRequired,
         // What Tinara can do after "yes": book into a calendar, and send the demo link. The Sales tab shows these.
         calendarProvider: config.calendarProvider, demoLinksEnabled: config.demoLinksEnabled,
       };
@@ -955,7 +961,7 @@ export function createSalesService(deps: SalesDependencies) {
       return {
         ready: hold === null, hold,
         dncr: check ? { result: check.result, checkedAt: check.checkedAt, reference: check.reference } : null,
-        dncrRequired: true,
+        dncrRequired: config.dncrRequired,
       };
     },
 
