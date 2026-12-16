@@ -5,8 +5,8 @@ import type { SuperKnowledgeResult } from "./search.js";
 
 // Narrow words only: matches come newest first, so common ones such as "plan" would crowd out the price list.
 const TERMS = ["price", "pricing", "subscription"];
-const PRICE_TITLE = /plan|pric|subscription|package/i;
-const HAS_AMOUNT = /\$\s?\d/;
+export const PRICE_TITLE = /plan|pric|subscription|package/i;
+export const HAS_AMOUNT = /\$\s?\d/;
 /** Room for a price list of a few pages. A longer entry is left to the normal search: a price list is never cut short. */
 const MAX_CHARS = 6000;
 

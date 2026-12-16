@@ -1,5 +1,6 @@
 import { createSupabasePlanFactsStore, currentFacts, SYDNEY_TODAY } from "../super-rag/facts.js";
 import { publishedPriceList } from "../super-rag/price-list.js";
+import { publishedFeatureFacts } from "../super-rag/feature-facts.js";
 import { defaultSearchDependencies, searchSuperKnowledge } from "../super-rag/search.js";
 import { createSalesBridgeClient, type SalesBridgeClient } from "./bridge-client.js";
 import { createDemoSlotsAdmin } from "./demo-slots-admin.js";
@@ -57,6 +58,7 @@ export const salesService = createSalesService({
   searchKnowledge: searchTradeInformation,
   // Price questions get the whole published price list; the search answers only when there is no such entry.
   planInformation: async question => await publishedPriceList("trade").catch(() => null) ?? searchTradeInformation(question),
+  featureFacts: async () => await publishedFeatureFacts("trade"),
   planFacts: async plan => currentFacts(await createSupabasePlanFactsStore().list(), SYDNEY_TODAY(new Date()), plan),
   reminderMailer: zeptoReminderMailer,
   calendar: providerCalendar,

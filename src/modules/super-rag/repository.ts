@@ -53,6 +53,8 @@ export interface SuperRagRepository {
   topMisses?(input: { days: number; limit: number }): Promise<MissedQuestion[]>;
   /** Titles of published entries, so a "no match" answer can say what the agent does know about. Optional. */
   listTopicTitles?(input: { product: string; limit: number }): Promise<string[]>;
+  /** Published entries for a product (and those for every product), product-specific first, then newest. Optional. */
+  listPublishedEntries?(input: { product: string; limit: number }): Promise<{ title: string; content: string; product: string }[]>;
 }
 
 function database(): SupabaseClient {
@@ -142,6 +144,14 @@ export function createSupabaseSuperRagRepository(client: () => SupabaseClient = 
         .order("updated_at", { ascending: false }).limit(input.limit);
       if (result.error) throw new Error("Could not list knowledge topics.");
       return ((result.data ?? []) as { title: string }[]).map(row => row.title);
+    },
+    async listPublishedEntries(input) {
+      const result = await client().from("sophie_business_knowledge").select("title,content,product")
+        .eq("published", true).eq("scope", "bms_pros").in("product", ["all", input.product])
+        .order("updated_at", { ascending: false }).limit(input.limit);
+      if (result.error) throw new Error("Could not list knowledge entries.");
+      const rows = (result.data ?? []) as { title: string; content: string; product: string }[];
+      return [...rows.filter(row => row.product === input.product), ...rows.filter(row => row.product !== input.product)];
     },
     async textSearch(input) {
       // websearch syntax: words side by side must all match; "a or b" needs one of them.
