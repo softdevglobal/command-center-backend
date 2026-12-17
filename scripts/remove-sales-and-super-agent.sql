@@ -18,7 +18,7 @@ drop function if exists public.claim_super_agent_actions(integer, integer);
 drop function if exists public.match_super_knowledge(extensions.vector, text, integer, double precision);
 
 drop table if exists
-  public.sales_outbound_call_plans, public.sales_stage_events, public.sales_call_outcomes, public.sales_contact_permissions,
+  public.sales_lead_memory, public.sales_outbound_call_plans, public.sales_stage_events, public.sales_call_outcomes, public.sales_contact_permissions,
   public.sales_suppressions, public.sales_tasks, public.sales_events_inbox, public.sales_audit_events, public.sales_agent_settings,
   public.sales_pipeline_leads,
   public.super_agent_audit_log, public.super_agent_actions, public.super_agent_incidents, public.super_agent_settings,
