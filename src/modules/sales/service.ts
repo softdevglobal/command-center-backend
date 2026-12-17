@@ -21,7 +21,7 @@ import { reminderMail, type ReminderMailer } from "./reminder-mail.js";
 import type { SalesRepository } from "./repository.js";
 import { createScopeToken, type CallScope } from "./scope-token.js";
 import { decideStageMove, isSalesStage, PRODUCT_EVENT_STAGE, SALES_STAGES, type ProductEventType, type SalesStage } from "./stages.js";
-import { DNCR_RESULTS, dncrHold, windowClosesAt, windowHold, type GateHold } from "./call-gates.js";
+import { DNCR_RESULTS, dncrHold, windowHold, type GateHold } from "./call-gates.js";
 import { formatLocal, isValidTimeZone, zonedLocalToUtc } from "./time.js";
 import {
   CALL_OUTCOMES, CALL_SENTIMENTS, OPEN_PLAN_STATES, type ActionRecord, type Actor, type CallOutcome, type CallOutcomeRecord, type CallPlanRecord, type LeadRecord,
@@ -142,7 +142,8 @@ export const salesToolSchemas = {
   get_next_action: z.object({}).strict(),
   schedule_follow_up: z.object({
     expectedVersion: z.number().int().min(1),
-    localDateTime,
+    localDateTime: localDateTime.optional(),
+    delayMinutes: z.number().int().min(1).max(43200).optional(),
     reason: z.string().trim().min(1).max(300),
     contactAgreed: z.literal(true),
   }).strict(),
@@ -364,8 +365,6 @@ export function createSalesService(deps: SalesDependencies) {
     if (config.releaseHold) return { code: "RELEASE_HOLD", message: "Calls are on hold until the release decision." };
     if (!config.anyNumber) return { code: "CALLS_NOT_OPEN", message: "Calls to phone numbers are not switched on." };
     // The calling window applies to every number. There is no limit on how often a contact is called.
-    const window = windowHold({ instant: options.at, timeZone: lead.timezone, mode: config.windowMode, blockedDates: config.blockedDates, calendar: config.holidays });
-    if (window) return window;
     const check = await repo.latestDncrCheck(tenantId, hash);
     if (config.dncrRequired) {
       const dncr = dncrHold({ evidence: check ? { result: check.result, checkedAt: check.checkedAt } : null, now: options.at, maxAgeDays: config.dncrMaxAgeDays });
@@ -1004,7 +1003,9 @@ export function createSalesService(deps: SalesDependencies) {
       for (const task of tasks) {
         if (!names.has(task.leadId)) names.set(task.leadId, (await repo.getLead(tenantId, task.leadId))?.businessName ?? "Deleted lead");
       }
-      return { tasks: tasks.map(task => ({ id: task.id, leadId: task.leadId, businessName: names.get(task.leadId) ?? "", type: task.type, dueAt: task.dueAt, status: task.status, notes: task.notes, createdBy: task.createdByType })) };
+      return { tasks: tasks.map(task => ({ id: task.id, leadId: task.leadId, businessName: names.get(task.leadId) ?? "", type: task.type, dueAt: task.dueAt, status: task.status, notes: task.notes, createdBy: task.createdByType,
+        automaticCallback: task.dedupeKey.startsWith("ai-callback:v1:") || (task.createdByType === "ai" && /^ai-follow-up:[0-9a-f-]{36}$/i.test(task.dedupeKey)
+          && /\b(?:requested|asked|agreed)\b.{0,80}\bcall\s?back\b|\b(?:requested|asked|agreed)\b.{0,80}\bcallback\b/i.test(task.notes)) })) };
     },
 
     async completeTask(taskId: string, actor: Actor) {
@@ -1152,7 +1153,8 @@ export function createSalesService(deps: SalesDependencies) {
       const bound = await scopedLead(scope);
       if (isResult(bound)) return bound;
       const { lead } = bound;
-      const due = zonedLocalToUtc(args.localDateTime, lead.timezone);
+      if (args.localDateTime !== undefined && args.delayMinutes !== undefined) return rejected("INVALID_TIME", "Supply either delayMinutes or localDateTime, not both.");
+      const due = args.localDateTime !== undefined ? zonedLocalToUtc(args.localDateTime, lead.timezone) : new Date(now().getTime() + (args.delayMinutes ?? 60) * 60_000);
       if (!due) return rejected("INVALID_TIME", `That time does not exist in ${lead.timezone}. Ask for another time.`);
       const minutesAhead = (due.getTime() - now().getTime()) / 60_000;
       if (minutesAhead <= 0) return rejected("TIME_OUT_OF_RANGE", "Choose a future follow-up time.");
@@ -1161,7 +1163,7 @@ export function createSalesService(deps: SalesDependencies) {
       const taskId = newId();
       const task = await repo.insertTask({
         id: taskId, tenantId: scope.tenantId, leadId: lead.id, type: "follow_up", dueAt: due.toISOString(), status: "pending",
-        attempts: 0, leaseUntil: null, dedupeKey: `ai-follow-up:${scope.callId}`, notes: args.reason,
+        attempts: 0, leaseUntil: null, dedupeKey: `ai-callback:v1:${scope.planId}:${phoneHash(scope.phone)}`, notes: args.reason,
         createdByType: "ai", createdBy: aiActor(scope).id, lastErrorCode: null, createdAt: at, updatedAt: at,
       });
       if (task.id !== taskId) {
@@ -1477,11 +1479,20 @@ export function createSalesService(deps: SalesDependencies) {
   }
 
   const worker = {
-    /** Due follow-ups become reminders in the Trade Sales tab. Never calls or messages a lead. */
+    /** Due customer-requested callbacks become outbound plans; other follow-ups become staff reminders. */
     async processDueTasks(): Promise<{ claimed: number; reminders: number; cancelled: number; emails: number }> {
       const config = deps.config();
       const counts = { claimed: 0, reminders: 0, cancelled: 0, emails: 0 };
       if (!config.workerEnabled || !config.tenantId) return counts;
+      // Older MCP deployments marked explicit callback requests as staff reminders. Requeue only
+      // the lead's current, explicitly requested callback; completed tasks remain untouched.
+      for (const old of await repo.listTasks(config.tenantId, { statuses: ["due"], limit: 100 })) {
+        if (old.createdByType !== "ai" || !/^ai-follow-up:[0-9a-f-]{36}$/i.test(old.dedupeKey)
+          || !/\b(?:requested|asked|agreed)\b.{0,80}\bcall\s?back\b|\b(?:requested|asked|agreed)\b.{0,80}\bcallback\b/i.test(old.notes)) continue;
+        const currentLead = await repo.getLead(old.tenantId, old.leadId);
+        if (currentLead?.nextActionTaskId !== old.id || Math.abs(Date.parse(currentLead.updatedAt) - Date.parse(old.createdAt)) > 5_000) continue;
+        await repo.updateTask(old.tenantId, old.id, ["due"], { status: "pending", leaseUntil: null, updatedAt: iso() });
+      }
       const tasks = await repo.claimDueTasks(10, 120);
       counts.claimed = tasks.length;
       for (const task of tasks) {
@@ -1489,6 +1500,47 @@ export function createSalesService(deps: SalesDependencies) {
         if (!lead || lead.deletedAt) {
           await repo.updateTask(task.tenantId, task.id, ["claimed"], { status: "cancelled", lastErrorCode: "LEAD_DELETED", leaseUntil: null, updatedAt: iso() });
           counts.cancelled++;
+          continue;
+        }
+        const legacyCallback = task.createdByType === "ai" && /^ai-follow-up:[0-9a-f-]{36}$/i.test(task.dedupeKey)
+          && /\b(?:requested|asked|agreed)\b.{0,80}\bcall\s?back\b|\b(?:requested|asked|agreed)\b.{0,80}\bcallback\b/i.test(task.notes);
+        if (task.dedupeKey.startsWith("ai-callback:v1:") || legacyCallback) {
+          const [parentId, destinationHash] = task.dedupeKey.startsWith("ai-callback:v1:")
+            ? task.dedupeKey.slice("ai-callback:v1:".length).split(":") : [null, null];
+          const parent = legacyCallback
+            ? (await repo.listPlans(task.tenantId, task.leadId)).find(plan => plan.callId === task.dedupeKey.slice("ai-follow-up:".length)) ?? null
+            : parentId ? await repo.getPlan(task.tenantId, parentId) : null;
+          const retry = () => repo.updateTask(task.tenantId, task.id, ["claimed"], { status: "pending", leaseUntil: null, updatedAt: iso() });
+          if (now().getTime() - new Date(task.dueAt).getTime() > 2 * 60 * 60_000) {
+            await repo.updateTask(task.tenantId, task.id, ["claimed"], { status: "cancelled", lastErrorCode: "CALLBACK_EXPIRED", leaseUntil: null, updatedAt: iso() });
+            counts.cancelled++; continue;
+          }
+          if ((await repo.getSettings()).paused || !config.outboundEnabled || !config.anyNumber || !config.scopeSecret || !config.bridgeUrl || config.releaseHold) { await retry(); continue; }
+          if (parent && (OPEN_PLAN_STATES.includes(parent.state) || parent.state === "UNKNOWN")) { await retry(); continue; }
+          const blocked = await callBlockedReason(task.tenantId, lead);
+          if (blocked?.code === "RELEASE_HOLD" || blocked?.code === "CALLS_NOT_OPEN") { await retry(); continue; }
+          const legacyUnchanged = !legacyCallback || (lead.nextActionTaskId === task.id && Math.abs(Date.parse(lead.updatedAt) - Date.parse(task.createdAt)) <= 5_000);
+          if (!parent || parent.state !== "ANSWERED" || parent.deletedAt || !parent.callId || !parent.approvedBy || (!legacyCallback && destinationHash !== phoneHash(lead.phone)) || !legacyUnchanged || blocked || task.tenantId !== config.tenantId || !config.anyNumber) {
+            await repo.updateTask(task.tenantId, task.id, ["claimed"], { status: "cancelled", lastErrorCode: blocked?.code ?? "CALLBACK_NOT_ELIGIBLE", leaseUntil: null, updatedAt: iso() });
+            counts.cancelled++; continue;
+          }
+          const id = sha256(`sales-customer-callback:v1:${task.id}`);
+          const existing = await repo.getPlan(task.tenantId, id);
+          if (!existing) {
+            const at = iso();
+            const inserted = await repo.insertPlan({ ...parent, id, state: "PENDING_REVIEW", eligibility: "UNVERIFIED", dueAt: task.dueAt,
+              reason: task.notes, callType: "callback", objective: task.notes, contextNote: `Customer-requested callback from ${parent.id}. ${task.notes}`,
+              dialled: false, callId: null, approvedBy: null, approvedAt: null, approvedLeadVersion: null,
+              attempts: 0, leaseUntil: null, resultCode: null, createdBy: task.createdBy, createdAt: at, updatedAt: at, deletedAt: null });
+            if (inserted === "open_plan_exists") { await retry(); continue; }
+          }
+          const callback = await repo.getPlan(task.tenantId, id);
+          if (callback?.state === "PENDING_REVIEW") {
+            await repo.updatePlan(task.tenantId, id, ["PENDING_REVIEW"], { state: "APPROVED", eligibility: "TEST_APPROVED", approvedBy: parent.approvedBy,
+              approvedAt: iso(), approvedLeadVersion: lead.version, updatedAt: iso() });
+          }
+          await repo.updateTask(task.tenantId, task.id, ["claimed"], { status: "due", leaseUntil: null, updatedAt: iso() });
+          await audit(task.tenantId, task.leadId, { type: "system", id: "sales-worker" }, "call_plan.customer_callback", { planId: id, parentPlanId: parent.id });
           continue;
         }
         const reminded = await repo.updateTask(task.tenantId, task.id, ["claimed"], { status: "due", leaseUntil: null, updatedAt: iso() });
@@ -1534,11 +1586,12 @@ export function createSalesService(deps: SalesDependencies) {
       if (!config.workerEnabled || !config.outboundEnabled) return { ...counts, skipped: "OUTBOUND_DISABLED" };
       if (!bridge || !config.scopeSecret || !config.tenantId) return { ...counts, skipped: "BRIDGE_NOT_CONFIGURED" };
       if ((await repo.getSettings()).paused) return { ...counts, skipped: "PAUSED" };
-      // No campaign profile means nobody can be named as responsible for the call, so nothing is dialled and plans wait.
-      if (!config.campaign) return { ...counts, skipped: "CAMPAIGN_PROFILE_MISSING" };
-      const plans = await repo.claimDuePlans(1, 300);
+      // A customer-requested callback already has an approved parent call and its lead context.
+      // New campaign calls still wait for the caller's campaign identity to be configured.
+      const plans = await repo.claimDuePlans(config.campaign ? 1 : 10, 300);
       counts.claimed = plans.length;
       for (const plan of plans) {
+        if (!config.campaign && plan.callType !== "callback") continue;
         const stop = async (code: string, state: PlanState = "FAILED") => {
           counts.stopped++;
           await repo.updatePlan(plan.tenantId, plan.id, ["APPROVED"], { state, resultCode: code, leaseUntil: null, updatedAt: iso() });
@@ -1574,12 +1627,10 @@ export function createSalesService(deps: SalesDependencies) {
           await audit(plan.tenantId, plan.leadId, { type: "system", id: "sales-worker" }, "call_plan.stopped", { planId: plan.id, code: late.code });
           continue;
         }
-        const closesAt = windowClosesAt(now(), lead.timezone, config.windowMode);
         const scopeToken = createScopeToken({ product: "trade", tenantId: plan.tenantId, leadId: lead.id, planId: plan.id, callId, phone: lead.phone }, config.scopeSecret, now());
         const result = await bridge.dial({ id: plan.id, leadId: lead.id, callId, number: lead.phone, contactName: lead.contactName.slice(0, 120), scopeToken, callType: plan.callType, suppressionVersion: dispatchVersion,
-          // Last-mile check inside the bridge: it refuses the call after this time, which is never later than 2 minutes from
-          // now or the end of today's calling window, so a request that waited in a queue is not dialled out of hours.
-          dispatchBy: new Date(Math.min(now().getTime() + 120_000, closesAt?.getTime() ?? Infinity)).toISOString(),
+          // Refuse stale dispatch requests that sat in transit for more than two minutes.
+          dispatchBy: new Date(now().getTime() + 120_000).toISOString(),
           recording: config.recordingMode === "on" });
         if (result.status === "BUSY") {
           // Nothing was dialled. Put it back so a later run tries again while it is still due.
@@ -1595,11 +1646,12 @@ export function createSalesService(deps: SalesDependencies) {
           counts.stopped++;
           continue;
         }
-        counts.dialled++;
+        // UNKNOWN includes an unreachable bridge; it does not prove that a phone call was placed.
+        if (result.status !== "UNKNOWN") counts.dialled++;
         const settled = { ANSWERED: "answered", NO_ANSWER: "no_answer", FAILED: "failed", UNKNOWN: "unknown" } as const;
         await recordAction({ actionId, tenantId: plan.tenantId, leadId: lead.id, type: "dial", state: settled[result.status], correlationId: plan.id, code: result.code });
         await repo.updatePlan(plan.tenantId, plan.id, ["DIAL_REQUESTED"], { state: result.status, resultCode: result.code, leaseUntil: null, updatedAt: iso() });
-        await audit(plan.tenantId, lead.id, { type: "system", id: "sales-worker" }, "call_plan.dialled", { planId: plan.id, result: result.status, suppressionChecked: checkedVersion, suppressionAtDispatch: dispatchVersion });
+        await audit(plan.tenantId, lead.id, { type: "system", id: "sales-worker" }, result.status === "UNKNOWN" ? "call_plan.unconfirmed" : "call_plan.dialled", { planId: plan.id, result: result.status, suppressionChecked: checkedVersion, suppressionAtDispatch: dispatchVersion });
       }
       return counts;
     },

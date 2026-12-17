@@ -3,7 +3,72 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { phoneHash } from "../src/modules/sales/phone.js";
 import type { TaskRecord } from "../src/modules/sales/types.js";
-import { approvedPlan, fakeBridge, salesFixture, STAFF, TENANT, TEST_PHONE } from "./helpers/sales-fixture.js";
+import { approvedPlan, dialledCall, fakeBridge, salesFixture, STAFF, TENANT, TEST_PHONE } from "./helpers/sales-fixture.js";
+import { verifyScopeToken } from "../src/modules/sales/scope-token.js";
+
+test("customer five-minute callback is queued once and dialled once after the original call", async () => {
+  const fx = salesFixture();
+  const original = await dialledCall(fx);
+  const scope = verifyScopeToken(original.scopeToken, fx.config().scopeSecret!, fx.now())!;
+  const result = await fx.service.runTool("schedule_follow_up", scope, { expectedVersion: original.lead.version, delayMinutes: 5, reason: "Customer is busy and agreed to a callback", contactAgreed: true });
+  assert.equal(result.status, "CONFIRMED");
+  assert.equal((await fx.service.worker.processDueTasks()).claimed, 0);
+  fx.advance(5 * 60_000);
+  await fx.service.worker.processDueTasks();
+  const plans = [...fx.state.plans.values()].filter(plan => plan.id !== original.plan.id);
+  assert.equal(plans.length, 1);
+  assert.equal(plans[0]!.callType, "callback");
+  assert.equal(plans[0]!.state, "APPROVED");
+  const bridge = fakeBridge();
+  await fx.service.worker.processDueCallPlans(bridge);
+  await fx.service.worker.processDueTasks();
+  await fx.service.worker.processDueCallPlans(bridge);
+  assert.equal(bridge.dials.length, 1);
+});
+
+test("an agreed callback dials from its lead context without campaign settings", async () => {
+  const fx = salesFixture();
+  const original = await dialledCall(fx);
+  const scope = verifyScopeToken(original.scopeToken, fx.config().scopeSecret!, fx.now())!;
+  const saved = await fx.service.runTool("schedule_follow_up", scope, { expectedVersion: original.lead.version, delayMinutes: 10, reason: "Customer asked for ten minutes", contactAgreed: true });
+  assert.equal(saved.status, "CONFIRMED");
+  fx.setConfig({ campaign: null });
+  fx.advance(10 * 60_000);
+  await fx.service.worker.processDueTasks();
+  const bridge = fakeBridge();
+  await fx.service.worker.processDueCallPlans(bridge);
+  assert.equal(bridge.dials.length, 1);
+  assert.equal(bridge.dials[0]!.number, original.lead.phone);
+  assert.equal(bridge.dials[0]!.callType, "callback");
+});
+
+test("legacy AI callback reminders become automatic outbound callbacks", async () => {
+  const fx = salesFixture();
+  const original = await dialledCall(fx);
+  fx.setConfig({ campaign: null });
+  const scope = verifyScopeToken(original.scopeToken, fx.config().scopeSecret!, fx.now())!;
+  const saved = await fx.service.runTool("schedule_follow_up", scope, { expectedVersion: original.lead.version, delayMinutes: 3, reason: "Contact requested a callback in three minutes", contactAgreed: true });
+  assert.equal(saved.status, "CONFIRMED");
+  const legacy = fx.state.tasks.get(saved.taskId as string)!;
+  fx.state.tasks.set(legacy.id, { ...legacy, dedupeKey: `ai-follow-up:${original.dial.callId}`, status: "due" });
+  fx.advance(3 * 60_000);
+  await fx.service.worker.processDueTasks();
+  const bridge = fakeBridge();
+  await fx.service.worker.processDueCallPlans(bridge);
+  assert.equal(bridge.dials.length, 1);
+  assert.equal(bridge.dials[0]!.callType, "callback");
+});
+
+test("Sales callbacks respect ten minutes, one hour, tomorrow and the one-hour default", async () => {
+  for (const [time, delay] of [[{ delayMinutes: 10 }, 10], [{ delayMinutes: 60 }, 60], [{ localDateTime: "2026-12-08T11:10" }, 1440], [{}, 60]] as const) {
+    const fx = salesFixture();
+    const original = await dialledCall(fx);
+    const scope = verifyScopeToken(original.scopeToken, fx.config().scopeSecret!, fx.now())!;
+    const result = await fx.service.runTool("schedule_follow_up", scope, { expectedVersion: original.lead.version, ...time, reason: "Customer requested a callback", contactAgreed: true });
+    assert.equal(result.status, "CONFIRMED");
+    assert.equal(result.dueAt, new Date(fx.now().getTime() + delay * 60_000).toISOString());
+  }
+});
 
 function task(fx: ReturnType<typeof salesFixture>, leadId: string, overrides: Partial<TaskRecord> = {}): TaskRecord {
   const at = fx.now().toISOString();
