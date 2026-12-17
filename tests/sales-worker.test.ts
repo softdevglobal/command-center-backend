@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { phoneHash } from "../src/modules/sales/phone.js";
 import type { TaskRecord } from "../src/modules/sales/types.js";
-import { approvedPlan, dialledCall, fakeBridge, salesFixture, STAFF, TENANT, TEST_PHONE } from "./helpers/sales-fixture.js";
+import { approvedPlan, dialledCall, fakeBridge, recordDncr, salesFixture, STAFF, TENANT, TEST_PHONE } from "./helpers/sales-fixture.js";
 import { verifyScopeToken } from "../src/modules/sales/scope-token.js";
 
 test("customer five-minute callback is queued once and dialled once after the original call", async () => {
@@ -392,4 +392,26 @@ test("reminder emails are off by default, then go once per due task with no cont
   assert.deepEqual(fx.state.audit.filter(item => item.action === "task.reminder_email").map(item => item.detail.status), ["accepted", "failed"]);
   assert.equal((await fx.service.worker.processDueTasks()).claimed, 0);
   assert.equal(fx.mails.length, 2);
+});
+
+test("staff-planned calls and customer callbacks may ring at any time", async () => {
+  const fx = salesFixture();
+  const original = await dialledCall(fx);
+  const other = await fx.createLead({ phone: "+61491570156" });
+  const staffPlan = await fx.service.admin.createPlan(other.id, { requestKey: randomUUID(), expectedLeadVersion: other.version, localDateTime: "2026-12-07T19:30", timezone: "Australia/Sydney", reason: "Evening call" }, STAFF);
+  await recordDncr(fx, other.phone);
+  await fx.service.admin.approvePlan(other.id, staffPlan.callPlan.id, { expectedLeadVersion: other.version }, STAFF);
+
+  // The customer asked to be called back at 7:30pm, so that callback goes ahead.
+  const scope = verifyScopeToken(original.scopeToken, fx.config().scopeSecret!, fx.now())!;
+  const saved = await fx.service.runTool("schedule_follow_up", scope, { expectedVersion: original.lead.version, localDateTime: "2026-12-07T19:30", reason: "Customer asked for a callback at 7:30pm", contactAgreed: true });
+  assert.equal(saved.status, "CONFIRMED");
+  fx.setClock("2026-12-07T08:30:00.000Z"); // 7:30pm in Sydney
+  await fx.service.worker.processDueTasks();
+  const bridge = fakeBridge();
+  await fx.service.worker.processDueCallPlans(bridge);
+  await fx.service.worker.processDueCallPlans(bridge);
+  assert.equal(bridge.dials.length, 2);
+  assert.deepEqual(bridge.dials.map(dial => dial.callType).sort(), ["callback", "intro"]);
+  assert.ok(bridge.dials.every(dial => dial.dispatchBy === new Date(fx.now().getTime() + 120_000).toISOString()));
 });

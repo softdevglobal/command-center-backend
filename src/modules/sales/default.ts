@@ -11,7 +11,7 @@ import { createMicrosoftCalendar, microsoftConfigFromEnv } from "./microsoft-cal
 import { createLiveMessageSender, messageSenderEnabled } from "./live-message-sender.js";
 import { createSupabaseSlotStore } from "./slot-store.js";
 import { salesConfig } from "./config.js";
-import { readCallMemory } from "./lead-memory-default.js";
+import { createSupabaseLeadMemoryStore } from "./lead-memory.js";
 import { zeptoReminderMailer } from "./reminder-mail.js";
 import { createSupabaseSalesRepository } from "./repository.js";
 import { createSalesService } from "./service.js";
@@ -61,7 +61,8 @@ export const salesService = createSalesService({
   planInformation: async question => await publishedPriceList("trade").catch(() => null) ?? searchTradeInformation(question),
   featureFacts: async () => await publishedFeatureFacts("trade"),
   planFacts: async plan => currentFacts(await createSupabasePlanFactsStore().list(), SYDNEY_TODAY(new Date()), plan),
-  leadMemory: readCallMemory,
+  // Call memory is off unless AI_SALES_CALL_MEMORY=true. It is built from the saved call outcome; no model sees a transcript.
+  ...(process.env.AI_SALES_CALL_MEMORY === "true" ? { memoryStore: createSupabaseLeadMemoryStore() } : {}),
   reminderMailer: zeptoReminderMailer,
   calendar: providerCalendar,
   ...(messageSenderEnabled() ? {
