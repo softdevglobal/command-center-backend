@@ -3,6 +3,7 @@ import { z } from "zod";
 import type { SpokenPlanFact } from "../super-rag/facts.js";
 import type { SuperKnowledgeResult } from "../super-rag/search.js";
 import type { SalesBridgeClient } from "./bridge-client.js";
+import type { CallMemory } from "./lead-memory.js";
 import {
   CALL_TYPE_CONFIG, CALL_TYPES, callTypeAllowedFor, isCallTypeRetired, CONVERSATION_STYLES, defaultCallType, missingAnswers, QUALIFICATION_FIELDS,
 } from "./call-types.js";
@@ -47,6 +48,8 @@ export type SalesDependencies = {
   messageSender?: MessageSender;
   /** Delivers tenant setup requests to Trade. None by default: a request cannot be sent. */
   provisionSender?: ProvisionSender;
+  /** What Tinara remembers about this lead from earlier calls. A failure is ignored: the call goes ahead without it. */
+  leadMemory?: (tenantId: string, leadId: string) => Promise<CallMemory | null>;
 };
 
 // ---------------------------------------------------------------------------------------------------------
@@ -1066,6 +1069,8 @@ export function createSalesService(deps: SalesDependencies) {
         when: item.createdAt, outcome: item.outcome, summary: item.summary.slice(0, 300), nextStep: item.nextStep.slice(0, 300),
         ...(item.objections.length ? { objections: item.objections.map(text => text.slice(0, 160)) } : {}), ...(item.sentiment ? { sentiment: item.sentiment } : {}),
       }));
+      // Never lets a memory problem stop the call: the bridge drops a session whose context is not OK.
+      const memory = await deps.leadMemory?.(scope.tenantId, lead.id).catch(() => { console.warn("[sales-memory] Read failed"); return null; }) ?? null;
       const alreadyKnown = Object.fromEntries(QUALIFICATION_FIELDS.flatMap(field => lead.qualification[field] === undefined ? [] : [[field, lead.qualification[field]]]));
       return {
         status: "OK",
@@ -1080,6 +1085,7 @@ export function createSalesService(deps: SalesDependencies) {
           objective: plan.objective.slice(0, 300), talkingPoints: plan.talkingPoints.slice(0, 5).map(point => point.slice(0, 160)),
           mustAvoid: plan.mustAvoid.slice(0, 5).map(point => point.slice(0, 160)), contextNote: plan.contextNote.slice(0, 500),
           alreadyKnown, stillToAsk: missingAnswers(plan.callType, lead.qualification), lastCalls,
+          ...(memory ? { memory } : {}),
           // Who is responsible for this call and how to reach them, and the demo screens the tested build can show.
           // Tinara answers "who are you calling for" only from here, and offers only these routes.
           ...(deps.config().campaign ? { campaign: deps.config().campaign } : {}),

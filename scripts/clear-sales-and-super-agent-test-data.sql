@@ -13,6 +13,7 @@ select 'sales_pipeline_leads' as table_name, count(*) from public.sales_pipeline
 union all select 'sales_outbound_call_plans', count(*) from public.sales_outbound_call_plans
 union all select 'sales_stage_events', count(*) from public.sales_stage_events
 union all select 'sales_call_outcomes', count(*) from public.sales_call_outcomes
+union all select 'sales_lead_memory', count(*) from public.sales_lead_memory
 union all select 'sales_contact_permissions', count(*) from public.sales_contact_permissions
 union all select 'sales_suppressions', count(*) from public.sales_suppressions
 union all select 'sales_tasks', count(*) from public.sales_tasks
@@ -26,7 +27,7 @@ union all select 'super_agent_audit_log', count(*) from public.super_agent_audit
 -- 2. Clear them. No CASCADE: if any other table points at these, this stops instead of clearing it too.
 begin;
 truncate table
-  public.sales_outbound_call_plans, public.sales_stage_events, public.sales_call_outcomes, public.sales_contact_permissions,
+  public.sales_lead_memory, public.sales_outbound_call_plans, public.sales_stage_events, public.sales_call_outcomes, public.sales_contact_permissions,
   public.sales_suppressions, public.sales_tasks, public.sales_events_inbox, public.sales_audit_events, public.sales_pipeline_leads,
   public.super_agent_audit_log, public.super_agent_actions, public.super_agent_incidents, public.agent_link_events;
 update public.sales_agent_settings set paused = false;
