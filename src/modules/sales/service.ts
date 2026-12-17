@@ -364,7 +364,6 @@ export function createSalesService(deps: SalesDependencies) {
     if (await repo.getPermissionStatus(lead.id, "call") === "refused") return { code: "CALL_REFUSED", message: "This contact refused calls." };
     if (config.releaseHold) return { code: "RELEASE_HOLD", message: "Calls are on hold until the release decision." };
     if (!config.anyNumber) return { code: "CALLS_NOT_OPEN", message: "Calls to phone numbers are not switched on." };
-    // The calling window applies to every number. There is no limit on how often a contact is called.
     const check = await repo.latestDncrCheck(tenantId, hash);
     if (config.dncrRequired) {
       const dncr = dncrHold({ evidence: check ? { result: check.result, checkedAt: check.checkedAt } : null, now: options.at, maxAgeDays: config.dncrMaxAgeDays });
