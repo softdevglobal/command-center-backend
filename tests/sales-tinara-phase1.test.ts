@@ -3,7 +3,7 @@ import test from "node:test";
 import { salesConfig } from "../src/modules/sales/config.js";
 import { DEMO_ROUTES, parseVerifiedRoutes } from "../src/modules/sales/demo-routes.js";
 import { MESSAGE_TEMPLATE_IDS, renderTemplate, TemplateError, templateInfo } from "../src/modules/sales/message-templates.js";
-import { salesFixture } from "./helpers/sales-fixture.js";
+import { approvedPlan, fakeBridge, salesFixture } from "./helpers/sales-fixture.js";
 
 test("the campaign profile needs all three details, each one short plain line", () => {
   assert.equal(salesConfig({}).campaign, null);
@@ -40,12 +40,14 @@ test("message templates render only when every field is present and plain", () =
   }
 });
 
-test("the worker dials nothing without a campaign profile", async () => {
-  const fx = salesFixture({ campaign: null });
-  const bridge = { dial: async () => ({ status: "ANSWERED" as const, code: null }), status: async () => null };
+test("without a campaign profile the worker dials no new campaign call", async () => {
+  const fx = salesFixture();
+  await approvedPlan(fx);
+  fx.setConfig({ campaign: null });
+  const bridge = fakeBridge();
   const result = await fx.service.worker.processDueCallPlans(bridge);
-  assert.equal(result.skipped, "CAMPAIGN_PROFILE_MISSING");
-  assert.equal(result.claimed, 0);
+  assert.equal(result.dialled, 0);
+  assert.equal(bridge.dials.length, 0);
 });
 
 test("a new plan cannot use the retired qualification call type, and the qualify stage defaults to booking a demo", async () => {
