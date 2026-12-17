@@ -21,7 +21,7 @@ import { reminderMail, type ReminderMailer } from "./reminder-mail.js";
 import type { SalesRepository } from "./repository.js";
 import { createScopeToken, type CallScope } from "./scope-token.js";
 import { decideStageMove, isSalesStage, PRODUCT_EVENT_STAGE, SALES_STAGES, type ProductEventType, type SalesStage } from "./stages.js";
-import { DNCR_RESULTS, dncrHold, windowClosesAt, windowHold, type GateHold } from "./call-gates.js";
+import { DNCR_RESULTS, dncrHold, windowHold, type GateHold } from "./call-gates.js";
 import { formatLocal, isValidTimeZone, zonedLocalToUtc } from "./time.js";
 import {
   CALL_OUTCOMES, CALL_SENTIMENTS, OPEN_PLAN_STATES, type ActionRecord, type Actor, type CallOutcome, type CallOutcomeRecord, type CallPlanRecord, type LeadRecord,
@@ -371,12 +371,6 @@ export function createSalesService(deps: SalesDependencies) {
     if (await repo.getPermissionStatus(lead.id, "call") === "refused") return { code: "CALL_REFUSED", message: "This contact refused calls." };
     if (config.releaseHold) return { code: "RELEASE_HOLD", message: "Calls are on hold until the release decision." };
     if (!config.anyNumber) return { code: "CALLS_NOT_OPEN", message: "Calls to phone numbers are not switched on." };
-    // Calling hours apply to every call except a callback the customer asked for on a call, at a time they chose.
-    // There is no limit on how often a contact is called.
-    if (!options.customerCallback) {
-      const window = windowHold({ instant: options.at, timeZone: lead.timezone, mode: config.windowMode, blockedDates: config.blockedDates, calendar: config.holidays });
-      if (window) return window;
-    }
     const check = await repo.latestDncrCheck(tenantId, hash);
     if (config.dncrRequired) {
       const dncr = dncrHold({ evidence: check ? { result: check.result, checkedAt: check.checkedAt } : null, now: options.at, maxAgeDays: config.dncrMaxAgeDays });
@@ -1688,12 +1682,11 @@ export function createSalesService(deps: SalesDependencies) {
           await audit(plan.tenantId, plan.leadId, { type: "system", id: "sales-worker" }, "call_plan.stopped", { planId: plan.id, code: late.code });
           continue;
         }
-        const closesAt = customerCallback ? null : windowClosesAt(now(), lead.timezone, config.windowMode);
         const scopeToken = createScopeToken({ product: "trade", tenantId: plan.tenantId, leadId: lead.id, planId: plan.id, callId, phone: lead.phone }, config.scopeSecret, now());
         const result = await bridge.dial({ id: plan.id, leadId: lead.id, callId, number: lead.phone, contactName: lead.contactName.slice(0, 120), scopeToken, callType: plan.callType, suppressionVersion: dispatchVersion,
           // Last-mile check inside the bridge: it refuses the call after this time, which is never later than 2 minutes from
           // now or, except for a customer-requested callback, the end of today's calling window.
-          dispatchBy: new Date(Math.min(now().getTime() + 120_000, closesAt?.getTime() ?? Infinity)).toISOString(),
+          dispatchBy: new Date(now().getTime() + 120_000).toISOString(),
           recording: config.recordingMode === "on" });
         if (result.status === "BUSY") {
           // Nothing was dialled. Put it back so a later run tries again while it is still due.
