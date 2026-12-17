@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { SpokenPlanFact } from "../super-rag/facts.js";
 import type { SuperKnowledgeResult } from "../super-rag/search.js";
 import type { SalesBridgeClient } from "./bridge-client.js";
-import type { CallMemory } from "./lead-memory.js";
+import { memoryAfterCall, memoryFromStaff, toCallMemory, type LeadMemoryStore } from "./lead-memory.js";
 import {
   CALL_TYPE_CONFIG, CALL_TYPES, callTypeAllowedFor, isCallTypeRetired, CONVERSATION_STYLES, defaultCallType, missingAnswers, QUALIFICATION_FIELDS,
 } from "./call-types.js";
@@ -48,8 +48,8 @@ export type SalesDependencies = {
   messageSender?: MessageSender;
   /** Delivers tenant setup requests to Trade. None by default: a request cannot be sent. */
   provisionSender?: ProvisionSender;
-  /** What Tinara remembers about this lead from earlier calls. A failure is ignored: the call goes ahead without it. */
-  leadMemory?: (tenantId: string, leadId: string) => Promise<CallMemory | null>;
+  /** Where call memory is kept. Absent means memory is off: nothing is saved, read or shown. */
+  memoryStore?: LeadMemoryStore;
 };
 
 // ---------------------------------------------------------------------------------------------------------
@@ -102,6 +102,7 @@ const dncrCheckSchema = z.object({
   reference: z.string().trim().min(3).max(120),
   checkedAt: z.string().datetime({ offset: true }).optional(),
 }).strict();
+const memoryEditSchema = z.object({ summary: z.string().min(1).max(600), interests: z.string().max(300).optional(), objections: z.string().max(300).optional(), nextStep: z.string().max(300).optional() }).strict();
 const planOutcomeSchema = z.object({ outcome: z.enum(["ANSWERED", "NO_ANSWER", "FAILED"]), confirmed: z.literal(true) }).strict();
 const callResultSchema = z.object({
   outcome: z.enum(CALL_OUTCOMES),
@@ -576,6 +577,36 @@ export function createSalesService(deps: SalesDependencies) {
         await repo.updateTask(tenantId, task.id, ["pending", "claimed", "due"], { status: "cancelled", lastErrorCode: "LEAD_DELETED", leaseUntil: null, updatedAt: iso() });
       }
       await audit(tenantId, lead.id, actor, "lead.deleted");
+      // What Tinara remembered about this person goes with the lead.
+      await deps.memoryStore?.delete(tenantId, id).catch(() => console.warn("[sales-memory] Not deleted with lead"));
+      return { deleted: true };
+    },
+
+    /** What Tinara remembers about this lead. Null when memory is off or empty. */
+    async getMemory(id: string) {
+      const tenantId = tenant();
+      await liveLead(tenantId, id);
+      return { enabled: Boolean(deps.memoryStore), memory: deps.memoryStore ? await deps.memoryStore.get(tenantId, id) : null };
+    },
+
+    async saveMemory(id: string, raw: unknown, actor: Actor) {
+      const tenantId = tenant();
+      const input = parse(memoryEditSchema, raw);
+      await liveLead(tenantId, id);
+      if (!deps.memoryStore) throw new SalesError(409, "MEMORY_OFF", "Call memory is switched off.");
+      const next = memoryFromStaff(await deps.memoryStore.get(tenantId, id), input, iso());
+      if (!next) throw new SalesError(400, "MEMORY_EMPTY", "Write a summary without card details, passwords, emails or long numbers.");
+      await deps.memoryStore.save(tenantId, id, next);
+      await audit(tenantId, id, actor, "memory.edited");
+      return { memory: next };
+    },
+
+    async deleteMemory(id: string, actor: Actor) {
+      const tenantId = tenant();
+      await liveLead(tenantId, id);
+      if (!deps.memoryStore) throw new SalesError(409, "MEMORY_OFF", "Call memory is switched off.");
+      await deps.memoryStore.delete(tenantId, id);
+      await audit(tenantId, id, actor, "memory.deleted");
       return { deleted: true };
     },
 
@@ -1071,6 +1102,23 @@ export function createSalesService(deps: SalesDependencies) {
     return (await repo.getSettings()).paused ? rejected(salesPaused().code, salesPaused().message) : null;
   }
 
+  // Call memory is built from the fields saved with the outcome, with sensitive text removed. A problem here never fails the call.
+  const memoryQueue = new Map<string, Promise<unknown>>();
+  async function rememberCall(tenantId: string, leadId: string, callId: string, args: z.infer<typeof salesToolSchemas.record_call_outcome>) {
+    const store = deps.memoryStore;
+    if (!store) return;
+    const key = `${tenantId}:${leadId}`;
+    const run = (memoryQueue.get(key) ?? Promise.resolve()).catch(() => undefined).then(async () => {
+      const previous = await store.get(tenantId, leadId);
+      if (previous?.last_call_id === callId) return;
+      const next = memoryAfterCall(previous, { callId, at: iso(), outcome: args.outcome, summary: args.summary, objections: args.objections, nextStep: args.nextStep });
+      if (next) await store.save(tenantId, leadId, next);
+    }).catch(() => console.warn("[sales-memory] Not saved"));
+    memoryQueue.set(key, run);
+    await run;
+    if (memoryQueue.get(key) === run) memoryQueue.delete(key);
+  }
+
   const tools = {
     async get_lead_context(scope: CallScope): Promise<ToolResult> {
       const bound = await scopedLead(scope);
@@ -1082,7 +1130,7 @@ export function createSalesService(deps: SalesDependencies) {
         ...(item.objections.length ? { objections: item.objections.map(text => text.slice(0, 160)) } : {}), ...(item.sentiment ? { sentiment: item.sentiment } : {}),
       }));
       // Never lets a memory problem stop the call: the bridge drops a session whose context is not OK.
-      const memory = await deps.leadMemory?.(scope.tenantId, lead.id).catch(() => { console.warn("[sales-memory] Read failed"); return null; }) ?? null;
+      const memory = deps.memoryStore ? await deps.memoryStore.get(scope.tenantId, lead.id).then(toCallMemory).catch(() => { console.warn("[sales-memory] Read failed"); return null; }) : null;
       const alreadyKnown = Object.fromEntries(QUALIFICATION_FIELDS.flatMap(field => lead.qualification[field] === undefined ? [] : [[field, lead.qualification[field]]]));
       return {
         status: "OK",
@@ -1144,6 +1192,7 @@ export function createSalesService(deps: SalesDependencies) {
         stage = moved.lead.stage;
       }
       await audit(scope.tenantId, bound.lead.id, aiActor(scope), "call.outcome", { outcome: args.outcome });
+      await rememberCall(scope.tenantId, bound.lead.id, scope.callId, args);
       return { status: "CONFIRMED", stage };
     },
 
