@@ -3,7 +3,7 @@ import { getSupabaseClient } from "../../db/supabase/supabase.client.js";
 
 /**
  * One short running summary per Sales lead (table sales_lead_memory, scripts/add-sales-lead-memory.sql).
- * The summarizer writes it after each call; get_lead_context reads it so Tinara continues from the last call.
+ * record_call_outcome writes it from its saved fields; get_lead_context reads it so Tinara continues from the last call.
  * Every read and write names both the tenant and the lead.
  */
 export type LeadMemory = {
@@ -20,6 +20,17 @@ export type LeadMemory = {
 export type CallMemory = { summary: string; interests?: string; objections?: string; nextStep?: string; lastCallAt?: string };
 
 export const MEMORY_LIMITS = { summary: 600, interests: 300, objections: 300, next_step: 300 } as const;
+
+const SENSITIVE_WORDS = /\b(cvv|cvc|password|passcode|pin)\b|card number|credit card|bank account/i;
+
+/**
+ * Removes what must never be kept in a note: email addresses and long digit runs (card, account and phone numbers).
+ * A field that talks about card details or passwords is dropped whole. Returns "" when nothing safe is left.
+ */
+export function redactSensitive(value: unknown): string {
+  if (typeof value !== "string" || SENSITIVE_WORDS.test(value)) return "";
+  return value.replace(/[^\s@]+@[^\s@]+\.[^\s@]+/g, "[removed]").replace(/\d(?:[ .-]?\d){7,}/g, "[removed]");
+}
 
 /** Plain text only: no control characters, no angle brackets, one line of spaces, capped. */
 export function cleanMemoryText(value: unknown, max: number): string {
@@ -68,5 +79,41 @@ export function createSupabaseLeadMemoryStore(client: () => SupabaseClient | nul
       const { error } = await db().from("sales_lead_memory").delete().eq("tenant_id", tenantId).eq("lead_id", leadId);
       if (error) throw new Error("LEAD_MEMORY_DELETE_FAILED");
     },
+  };
+}
+
+const OUTCOME_INTEREST: Record<string, string> = {
+  interested: "Showed interest", demo_booked: "Demo booked", call_back_later: "Asked for a call back", no_decision: "Needs time to decide",
+};
+
+/**
+ * The next note for a lead, built only from the fields Tinara saved with record_call_outcome (summary, objections, next step
+ * and the outcome code). No transcript is read and no model is called. Returns null when no safe summary is left, so
+ * the note is left as it was.
+ */
+export function memoryAfterCall(previous: LeadMemory | null, call: { callId: string; at: string; outcome: string; summary: string; objections: string[]; nextStep: string }): LeadMemory | null {
+  const summary = cleanMemoryText(redactSensitive(call.summary), MEMORY_LIMITS.summary);
+  if (!summary) return null;
+  const earlier = previous?.summary ? ` Earlier: ${previous.summary}` : "";
+  return {
+    summary: cleanMemoryText(summary + earlier, MEMORY_LIMITS.summary),
+    interests: OUTCOME_INTEREST[call.outcome] ?? previous?.interests ?? null,
+    objections: cleanMemoryText(call.objections.map(redactSensitive).filter(Boolean).join("; "), MEMORY_LIMITS.objections) || null,
+    next_step: cleanMemoryText(redactSensitive(call.nextStep), MEMORY_LIMITS.next_step) || null,
+    call_count: (previous?.call_count ?? 0) + 1,
+    last_call_id: call.callId,
+    last_call_at: call.at,
+  };
+}
+
+/** A staff edit: the same cleaning, no call attached. Empty summary is refused by the caller. */
+export function memoryFromStaff(previous: LeadMemory | null, input: { summary: string; interests?: string | undefined; objections?: string | undefined; nextStep?: string | undefined }, at: string): LeadMemory | null {
+  const summary = cleanMemoryText(redactSensitive(input.summary), MEMORY_LIMITS.summary);
+  if (!summary) return null;
+  const optional = (value: string | undefined, max: number) => cleanMemoryText(redactSensitive(value), max) || null;
+  return {
+    summary, interests: optional(input.interests, MEMORY_LIMITS.interests), objections: optional(input.objections, MEMORY_LIMITS.objections),
+    next_step: optional(input.nextStep, MEMORY_LIMITS.next_step), call_count: previous?.call_count ?? 0,
+    last_call_id: previous?.last_call_id ?? null, last_call_at: previous?.last_call_at ?? at,
   };
 }

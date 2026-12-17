@@ -1,6 +1,5 @@
-import type { MemoryUpdate } from "../../modules/sales/summarizer.js";
 import { SalesError } from "../../modules/sales/errors.js";
-import { saveSalesTranscript, transcriptInput } from "../../modules/sales/transcripts.js";
+import { saveSalesTranscript } from "../../modules/sales/transcripts.js";
 import { Router } from "express";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
@@ -32,9 +31,7 @@ export const salesToolDescriptions: Record<SalesToolName, string> = {
   search_sales_knowledge: "Search approved BMS Pro Trade sales information: features, integrations, terms and common questions. For what a plan costs use get_plan_facts instead. Call it before answering ANY factual question about BMS Pro Trade, and write the question as a short, self-contained search with the product words (for example 'Trade job card features', not 'what does it do'). Answer only from the returned passages, in one or two short sentences. If the result is NO_MATCH, try once more with 2 to 4 keywords; if it is still empty, say you do not have that detail to hand and offer a follow-up from a person. A result marked low confidence is only a loose match: use it only if it clearly answers the question.",
 };
 
-export function createSalesTradeMcpRouter(options: { service?: SalesService; config?: () => SalesConfig; now?: () => Date;
-  /** Starts the call-memory update once a transcript is saved. Must not throw or wait; defaults to the production updater when memory is on. */
-  updateMemory?: (update: MemoryUpdate) => void } = {}) {
+export function createSalesTradeMcpRouter(options: { service?: SalesService; config?: () => SalesConfig; now?: () => Date } = {}) {
   const router = Router();
   router.use((req, res, next) => {
     res.setHeader("Cache-Control", "no-store");
@@ -58,17 +55,7 @@ export function createSalesTradeMcpRouter(options: { service?: SalesService; con
       if(scope.tenantId!==config.tenantId||scope.callId!==binding.callId||scope.phone!==binding.phone) {
         res.status(403).json({error:"Sales call scope mismatch."}); return;
       }
-      const saved=await saveSalesTranscript({tenantId:scope.tenantId,...binding},req.body);
-      // After the transcript is safely stored. Not awaited: the bridge retries a slow answer, and a memory failure never loses the transcript.
-      try {
-        const parsed=transcriptInput.safeParse(req.body);
-        if(parsed.success) {
-          const update={tenantId:scope.tenantId,leadId:binding.leadId,callId:binding.callId,turns:parsed.data.turns,endedAt:parsed.data.endedAt};
-          if(options.updateMemory) options.updateMemory(update);
-          else import("../../modules/sales/lead-memory-default.js").then(memory=>{ if(memory.leadMemoryEnabled()) memory.leadMemoryUpdater.schedule(update); }).catch(()=>console.warn("[sales-memory] Not started"));
-        }
-      } catch { console.warn("[sales-memory] Not started"); }
-      res.json(saved);
+      res.json(await saveSalesTranscript({tenantId:scope.tenantId,...binding},req.body));
     } catch(error) {
       res.status(error instanceof SalesError ? error.status : 503).json({error:error instanceof SalesError ? error.message : "Could not save Sales transcript."});
     }
