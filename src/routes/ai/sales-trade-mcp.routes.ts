@@ -28,6 +28,7 @@ export const salesToolDescriptions: Record<SalesToolName, string> = {
   hold_demo_slot: "After the person picks one of the offered times, hold that slotId. A hold is not a booking. Say the time back and ask them to confirm.",
   confirm_demo_booking: "Only after the person clearly agrees to the held time. Say the demo is booked only when the result is CONFIRMED. Then record the outcome demo_booked.",
   get_feature_facts: "Every published BMS Pro Trade feature entry, without prices. Read once when the call is set up, not during the conversation.",
+  get_call_script: "The call script published for this call (opening, wording and team notes). Read once when the call is set up, not during the conversation.",
   search_sales_knowledge: "Search approved BMS Pro Trade sales information: features, integrations, terms and common questions. For what a plan costs use get_plan_facts instead. Call it before answering ANY factual question about BMS Pro Trade, and write the question as a short, self-contained search with the product words (for example 'Trade job card features', not 'what does it do'). Answer only from the returned passages, in one or two short sentences. If the result is NO_MATCH, try once more with 2 to 4 keywords; if it is still empty, say you do not have that detail to hand and offer a follow-up from a person. A result marked low confidence is only a loose match: use it only if it clearly answers the question.",
 };
 

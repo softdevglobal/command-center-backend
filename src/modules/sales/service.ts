@@ -2,7 +2,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { SpokenPlanFact } from "../super-rag/facts.js";
 import type { SuperKnowledgeResult } from "../super-rag/search.js";
-import type { SalesBridgeClient } from "./bridge-client.js";
+import type { DialRequest, SalesBridgeClient } from "./bridge-client.js";
+import type { CallScriptsService } from "./call-scripts-service.js";
 import { memoryAfterCall, memoryFromStaff, toCallMemory, type LeadMemoryStore } from "./lead-memory.js";
 import {
   CALL_TYPE_CONFIG, CALL_TYPES, callTypeAllowedFor, isCallTypeRetired, CONVERSATION_STYLES, defaultCallType, missingAnswers, QUALIFICATION_FIELDS,
@@ -50,6 +51,8 @@ export type SalesDependencies = {
   provisionSender?: ProvisionSender;
   /** Where call memory is kept. Absent means memory is off: nothing is saved, read or shown. */
   memoryStore?: LeadMemoryStore;
+  /** Editable call scripts (Sophie Inbox > Call scripts). Absent means every call uses Tinara's built-in wording. */
+  callScripts?: CallScriptsService["runtime"];
 };
 
 // ---------------------------------------------------------------------------------------------------------
@@ -151,6 +154,8 @@ export const salesToolSchemas = {
   suppress_contact: z.object({ reason: z.enum(["opt_out", "wrong_number"]) }).strict(),
   search_sales_knowledge: z.object({ question: z.string().trim().min(2).max(300) }).strict(),
   get_feature_facts: z.object({}).strict(),
+  /** Setup-only, like get_feature_facts: the voice bridge reads it once and never offers it to the model. */
+  get_call_script: z.object({}).strict(),
   get_plan_facts: z.object({ plan: z.string().trim().min(1).max(60).optional() }).strict(),
   request_human_handoff: z.object({ reason: z.enum(HANDOFF_REASONS) }).strict(),
   stop_recording: z.object({}).strict(),
@@ -265,6 +270,9 @@ function parse<T extends z.ZodTypeAny>(schema: T, raw: unknown): z.infer<T> {
 }
 
 /** Tool results the voice bridge reads. CONFIRMED is the only status that means something was saved. */
+/** The voice bridge refuses a dial request over 4096 bytes. Leave room: a custom opening that would pass this is not sent. */
+const MAX_DIAL_BODY_BYTES = 3500;
+
 export type ToolResult = Record<string, unknown> & { status: "OK" | "CONFIRMED" | "REJECTED" | "UNAVAILABLE" | "FOUND" | "NO_MATCH" | "ALREADY_RECORDED" };
 const rejected = (code: string, message: string): ToolResult => ({ status: "REJECTED", code, message });
 
@@ -290,6 +298,12 @@ export function createSalesService(deps: SalesDependencies) {
     const lead = hex64.safeParse(id).success ? await repo.getLead(tenantId, id) : null;
     if (!lead || lead.deletedAt) throw notFound("Lead");
     return lead;
+  }
+
+  /** Whether the lead has call memory, so the returning-contact opening applies. Never stops a call. */
+  async function leadHasMemory(tenantId: string, leadId: string): Promise<boolean> {
+    if (!deps.memoryStore) return false;
+    return Boolean(await deps.memoryStore.get(tenantId, leadId).then(toCallMemory).catch(() => null));
   }
 
   async function audit(tenantId: string, leadId: string | null, actor: Actor, action: string, detail: Record<string, string | number | boolean | null> = {}) {
@@ -1470,6 +1484,13 @@ export function createSalesService(deps: SalesDependencies) {
       return { ...result };
     },
 
+    /** The published call script versions saved for this call at dispatch, read once when the call is set up. Never offered to the model. */
+    async get_call_script(scope: CallScope): Promise<ToolResult> {
+      if (scope.tenantId !== deps.config().tenantId) return rejected("SCOPE_INVALID", "This call is not authorised.");
+      const script = deps.callScripts ? await deps.callScripts.forCall(scope.tenantId, scope.planId) : null;
+      return script ? { status: "FOUND", script } : { status: "NO_MATCH", message: "No call script. Use the built-in wording." };
+    },
+
     /** The whole published feature information, read once when the call is set up. */
     async get_feature_facts(): Promise<ToolResult> {
       const entries = deps.featureFacts ? await deps.featureFacts() : [];
@@ -1503,6 +1524,7 @@ export function createSalesService(deps: SalesDependencies) {
     return names.filter(name => {
       if (name === "send_demo_link") return linkReady;
       if (name === "get_feature_facts") return Boolean(deps.featureFacts);
+      if (name === "get_call_script") return Boolean(deps.callScripts);
       if (name === "offer_demo_slots" || name === "hold_demo_slot" || name === "confirm_demo_booking") return calendar() !== null;
       return true;
     });
@@ -1683,11 +1705,22 @@ export function createSalesService(deps: SalesDependencies) {
           continue;
         }
         const scopeToken = createScopeToken({ product: "trade", tenantId: plan.tenantId, leadId: lead.id, planId: plan.id, callId, phone: lead.phone }, config.scopeSecret, now());
-        const result = await bridge.dial({ id: plan.id, leadId: lead.id, callId, number: lead.phone, contactName: lead.contactName.slice(0, 120), scopeToken, callType: plan.callType, suppressionVersion: dispatchVersion,
+        // An editable call script, if one is published. It can only improve a call: any problem means no script and the standard wording.
+        const scriptChoice = deps.callScripts
+          ? await deps.callScripts.resolveForDispatch({ planId: plan.id, callType: plan.callType, returning: await leadHasMemory(plan.tenantId, lead.id) })
+          : null;
+        const dialRequest: DialRequest = { id: plan.id, leadId: lead.id, callId, number: lead.phone, contactName: lead.contactName.slice(0, 120), scopeToken, callType: plan.callType, suppressionVersion: dispatchVersion,
           // Last-mile check inside the bridge: it refuses the call after this time, which is never later than 2 minutes from
           // now or, except for a customer-requested callback, the end of today's calling window.
           dispatchBy: new Date(now().getTime() + 120_000).toISOString(),
-          recording: config.recordingMode === "on" });
+          recording: config.recordingMode === "on" };
+        // The bridge refuses a dial request over 4096 bytes, so a custom opening that would push it near the limit is left out.
+        const withScript: DialRequest | null = scriptChoice?.script ? { ...dialRequest, script: scriptChoice.script } : null;
+        const scriptSent = withScript !== null && Buffer.byteLength(JSON.stringify(withScript)) <= MAX_DIAL_BODY_BYTES;
+        // A script that was chosen but not sent (too big for the dial request) must not leave custom instructions behind for this call.
+        if (scriptChoice?.script && !scriptSent && deps.callScripts) await deps.callScripts.markApplied(plan.tenantId, plan.id, false);
+        const result = await bridge.dial(scriptSent ? withScript : dialRequest);
+        if (scriptSent && deps.callScripts && "scriptApplied" in result && typeof result.scriptApplied === "boolean") await deps.callScripts.markApplied(plan.tenantId, plan.id, result.scriptApplied);
         if (result.status === "BUSY") {
           // Nothing was dialled. Put it back so a later run tries again while it is still due.
           await recordAction({ actionId, tenantId: plan.tenantId, leadId: lead.id, type: "dial", state: "cancelled", correlationId: plan.id, code: "BRIDGE_BUSY" });
@@ -1707,7 +1740,7 @@ export function createSalesService(deps: SalesDependencies) {
         const settled = { ANSWERED: "answered", NO_ANSWER: "no_answer", FAILED: "failed", UNKNOWN: "unknown" } as const;
         await recordAction({ actionId, tenantId: plan.tenantId, leadId: lead.id, type: "dial", state: settled[result.status], correlationId: plan.id, code: result.code });
         await repo.updatePlan(plan.tenantId, plan.id, ["DIAL_REQUESTED"], { state: result.status, resultCode: result.code, leaseUntil: null, updatedAt: iso() });
-        await audit(plan.tenantId, lead.id, { type: "system", id: "sales-worker" }, result.status === "UNKNOWN" ? "call_plan.unconfirmed" : "call_plan.dialled", { planId: plan.id, result: result.status, suppressionChecked: checkedVersion, suppressionAtDispatch: dispatchVersion });
+        await audit(plan.tenantId, lead.id, { type: "system", id: "sales-worker" }, result.status === "UNKNOWN" ? "call_plan.unconfirmed" : "call_plan.dialled", { planId: plan.id, result: result.status, suppressionChecked: checkedVersion, suppressionAtDispatch: dispatchVersion, scriptVersion: scriptSent ? scriptChoice?.script?.version ?? null : null });
       }
       return counts;
     },
