@@ -15,6 +15,9 @@ import { createSupabaseLeadMemoryStore } from "./lead-memory.js";
 import { zeptoReminderMailer } from "./reminder-mail.js";
 import { createSupabaseSalesRepository } from "./repository.js";
 import { createSalesService } from "./service.js";
+import { createSupabaseCallScriptRepository } from "./call-scripts-repository.js";
+import { createCallScriptsService } from "./call-scripts-service.js";
+import { createSupabaseCallRuleRepository } from "./call-rules-repository.js";
 
 const slotStore = createSupabaseSlotStore();
 
@@ -48,14 +51,30 @@ function searchTradeInformation(query: string) {
   return searchSuperKnowledge({ product: "trade", query }, { ...search, settings: { ...search.settings, topK: 8 } });
 }
 
+const salesRepository = createSupabaseSalesRepository();
+
+/**
+ * Editable call scripts (Sophie Inbox > Call scripts). Calls use a published script only while SALES_CALL_SCRIPTS_ENABLED=true;
+ * with it off, or with nothing published, Tinara uses her built-in wording exactly as before.
+ */
+export const callScriptsService = createCallScriptsService({
+  repository: createSupabaseCallScriptRepository(),
+  rules: createSupabaseCallRuleRepository(),
+  availableRoutes: () => [...salesConfig().verifiedRoutes],
+  tenantId: () => salesConfig().tenantId,
+  enabled: () => process.env.SALES_CALL_SCRIPTS_ENABLED === "true",
+  audit: async entry => salesRepository.insertAudit({ tenantId: entry.tenantId, leadId: null, actorType: "human", actorId: entry.actorId, action: entry.action, detail: entry.detail, createdAt: new Date().toISOString() }),
+});
+
 /**
  * The production wiring: Supabase storage, environment settings, Super RAG search for Trade, reminder email, the internal
  * demo calendar (used only when AI_SALES_CALENDAR_PROVIDER=internal) and, only when AI_SALES_MESSAGE_SENDER=live, a live
  * message sender (ZeptoMail and TextBee). Without that switch there is no sender and no link is ever reported as sent.
  */
 export const salesService = createSalesService({
-  repository: createSupabaseSalesRepository(),
+  repository: salesRepository,
   config: () => salesConfig(),
+  callScripts: callScriptsService.runtime,
   searchKnowledge: searchTradeInformation,
   // Price questions get the whole published price list; the search answers only when there is no such entry.
   planInformation: async question => await publishedPriceList("trade").catch(() => null) ?? searchTradeInformation(question),

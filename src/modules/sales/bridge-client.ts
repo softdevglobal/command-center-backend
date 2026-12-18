@@ -6,13 +6,16 @@ import { z } from "zod";
  */
 /** `callType` only picks the opening line; an older bridge ignores it. */
 export type DialRequest = { id: string; leadId: string; callId: string; number: string; contactName: string; scopeToken: string; callType?: string; suppressionVersion?: string;
+  /** An editable opening (Call scripts). Small on purpose: the bridge refuses a request over 4096 bytes. An older bridge ignores it. */
+  script?: { version: number; opening: string; askForContact: boolean };
   /** The bridge refuses to place the call after this time (ISO), so a request that waited too long is not dialled. */
   dispatchBy: string;
   /** False unless recording is approved. The bridge keeps no recording details for the call when false. */
   recording: boolean;
 };
 export type DialResult =
-  | { status: "ANSWERED" | "NO_ANSWER" | "FAILED" | "UNKNOWN"; code: string | null }
+  /** `scriptApplied` is present only when a script was sent: true when the bridge used it. An older bridge never reports it. */
+  | { status: "ANSWERED" | "NO_ANSWER" | "FAILED" | "UNKNOWN"; code: string | null; scriptApplied?: boolean }
   | { status: "BUSY" | "REJECTED"; code: string };
 
 export interface SalesBridgeClient {
@@ -21,14 +24,14 @@ export interface SalesBridgeClient {
   status(id: string): Promise<DialResult | null>;
 }
 
-const resultSchema = z.object({ status: z.string(), code: z.string().max(80).nullish() }).passthrough();
+const resultSchema = z.object({ status: z.string(), code: z.string().max(80).nullish(), scriptApplied: z.boolean().optional() }).passthrough();
 
 function mapStatus(raw: unknown): DialResult {
   const parsed = resultSchema.safeParse(raw);
   if (!parsed.success) return { status: "UNKNOWN", code: "BRIDGE_RESPONSE_INVALID" };
   const code = parsed.data.code ?? null;
   switch (parsed.data.status) {
-    case "ANSWERED": case "NO_ANSWER": case "FAILED": case "UNKNOWN": return { status: parsed.data.status, code };
+    case "ANSWERED": case "NO_ANSWER": case "FAILED": case "UNKNOWN": return { status: parsed.data.status, code, ...(parsed.data.scriptApplied === undefined ? {} : { scriptApplied: parsed.data.scriptApplied }) };
     // Still dialling when the bridge answered: the result is checked again later.
     case "DIAL_REQUESTED": return { status: "UNKNOWN", code: code ?? "DIAL_IN_PROGRESS" };
     default: return { status: "UNKNOWN", code: "BRIDGE_STATUS_UNEXPECTED" };
