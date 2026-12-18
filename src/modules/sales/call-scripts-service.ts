@@ -53,6 +53,9 @@ export type CallScriptsDeps = {
   availableRoutes?: () => readonly string[];
 };
 
+/** How long a call's dispatch waits for its script before using the built-in wording. Override with SALES_CALL_SCRIPTS_DISPATCH_TIMEOUT_MS. */
+export const DEFAULT_DISPATCH_TIMEOUT_MS = 5000;
+
 const ruleDraftBody = z.object({
   text: z.string().max(20_000).nullish(),
   data: z.array(z.object({ id: z.string().max(60), enabled: z.boolean(), label: z.string().max(400).nullish() }).strict()).max(40).nullish(),
@@ -77,7 +80,9 @@ const labelFor = (key: ScriptKey) => key === SHARED_KEY ? "Shared settings" : CA
 
 export function createCallScriptsService(deps: CallScriptsDeps) {
   const repo = deps.repository;
-  const timeoutMs = deps.dispatchTimeoutMs ?? 300;
+  // This runs in the background worker before the phone rings, so nobody waits on it. It still needs room for a few database round trips
+  // to a database in another region (a 300 ms limit was too short on the real server and every call fell back to the built-in opening).
+  const timeoutMs = deps.dispatchTimeoutMs ?? DEFAULT_DISPATCH_TIMEOUT_MS;
 
   function tenant(): string {
     const id = deps.tenantId();
@@ -344,7 +349,13 @@ export function createCallScriptsService(deps: CallScriptsDeps) {
         if (sameVersions(stored.versions, first.versions)) return first;
         return { script: buildDialScript(await repo.getVersions(tenantId, stored.versions), input.callType, { returning: input.returning }).script, versions: stored.versions };
       })();
-      const timeout = new Promise<null>(resolve => { setTimeout(() => { expired = true; resolve(null); }, timeoutMs).unref?.(); });
+      const timeout = new Promise<null>(resolve => {
+        setTimeout(() => {
+          expired = true;
+          console.warn("[call-scripts] Looking up the script took longer than the limit, so this call uses the built-in wording", { limitMs: timeoutMs });
+          resolve(null);
+        }, timeoutMs).unref?.();
+      });
       try { return await Promise.race([work, timeout]); } catch { return null; }
     },
 

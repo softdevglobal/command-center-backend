@@ -279,6 +279,28 @@ test("work that finishes after the time limit leaves no custom instructions behi
   assert.equal(await env.service.runtime.forCall(TENANT, "late-plan"), null, "so the call's setup gets the defaults");
 });
 
+test("by default the dispatch waits long enough for a database in another region, and says so when it gives up", async () => {
+  const env = setup();
+  await publish(env, "intro", { opening: OPENING });
+  const realGet = env.repository.getPublished;
+  env.repository.getPublished = async (...args) => { await new Promise(resolve => setTimeout(resolve, 450)); return realGet(...args); };
+  const choice = await env.service.runtime.resolveForDispatch({ planId: "slow-db", callType: "intro", returning: false });
+  assert.equal(choice!.script!.opening, OPENING, "a lookup that takes 450 ms still gives the custom opening");
+  assert.equal(env.uses.get("slow-db")?.applied, null, "and is not marked as not applied");
+
+  const warnings: unknown[][] = [];
+  const realWarn = console.warn;
+  console.warn = (...args: unknown[]) => { warnings.push(args); };
+  try {
+    const tight = setup({ timeoutMs: 20 });
+    await publish(tight, "intro", { opening: OPENING });
+    const slow = tight.repository.getPublished;
+    tight.repository.getPublished = async (...args) => { await new Promise(resolve => setTimeout(resolve, 120)); return slow(...args); };
+    assert.equal(await tight.service.runtime.resolveForDispatch({ planId: "too-slow", callType: "intro", returning: false }), null);
+  } finally { console.warn = realWarn; }
+  assert.ok(warnings.some(args => String(args[0]).includes("[call-scripts] Looking up the script took longer than the limit")), "the server log says why");
+});
+
 test("a returning contact gets the returning opening", async () => {
   const env = setup();
   await publish(env, "callback", { opening: OPENING, openingReturning: "Hello again, this is Tinara, an AI assistant from BMS Pro Trade{callbackPhrase}. {ask}" });

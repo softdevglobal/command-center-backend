@@ -63,6 +63,8 @@ export const callScriptsService = createCallScriptsService({
   availableRoutes: () => [...salesConfig().verifiedRoutes],
   tenantId: () => salesConfig().tenantId,
   enabled: () => process.env.SALES_CALL_SCRIPTS_ENABLED === "true",
+  // Optional: a number of milliseconds between 300 and 20000. Anything else keeps the default.
+  ...(Number(process.env.SALES_CALL_SCRIPTS_DISPATCH_TIMEOUT_MS) >= 300 && Number(process.env.SALES_CALL_SCRIPTS_DISPATCH_TIMEOUT_MS) <= 20_000 ? { dispatchTimeoutMs: Number(process.env.SALES_CALL_SCRIPTS_DISPATCH_TIMEOUT_MS) } : {}),
   audit: async entry => salesRepository.insertAudit({ tenantId: entry.tenantId, leadId: null, actorType: "human", actorId: entry.actorId, action: entry.action, detail: entry.detail, createdAt: new Date().toISOString() }),
 });
 
