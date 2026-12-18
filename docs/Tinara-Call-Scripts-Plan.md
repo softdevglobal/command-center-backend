@@ -60,8 +60,9 @@ Not done and needs a person:
   4. Edit and publish again (v2), then publish v1 again from "Earlier versions". Check only one version is published at any time.
   5. Turn the flag on for the backend and the voice bridge, dispatch one plan to a test number, and check: a row in `sales_call_script_uses` for that plan with the versions, `applied = true`, the opening spoken is the custom one, and the audit entry `call_plan.dialled` has `scriptVersion`.
   6. Turn the flag off again and confirm the next call uses the built-in opening.
-- **Time to measure in the pilot:** the dispatch read (limit 300 ms) and the call setup time with and without a script. On the gpt-live path the setup finishes before Tinara's first word, and `get_call_script` adds up to three small reads there (limit 5 seconds, run in parallel with the lead context). Nothing has been measured yet.
-- **Timeout behaviour:** if the dispatch read is slower than 300 ms the call dials with the built-in opening. If that read finishes later anyway, its record is marked "not applied" and the call also gets no custom instructions, so a call never mixes a default opening with custom instructions. The same applies when a chosen opening is too big for the dial request.
+- **Time to measure in the pilot:** the dispatch read (limit 5 seconds) and the call setup time with and without a script. On the gpt-live path the setup finishes before Tinara's first word, and `get_call_script` adds up to three small reads there (limit 5 seconds, run in parallel with the lead context). Nothing has been measured yet.
+- **The dispatch lookup limit is 5 seconds, not 300 ms.** The first deployed calls fell back to the built-in opening because 300 ms was too short for a database in another region (the audit entry `call_plan.dialled` showed `scriptVersion` empty and `sales_call_script_uses.applied` was `false`). It runs in the background worker before the phone rings, so nobody waits on it. Override with `SALES_CALL_SCRIPTS_DISPATCH_TIMEOUT_MS` (300 to 20000). When the limit is hit the backend log says: `[call-scripts] Looking up the script took longer than the limit`.
+- **Timeout behaviour:** if the dispatch read is slower than 5 seconds the call dials with the built-in opening. If that read finishes later anyway, its record is marked "not applied" and the call also gets no custom instructions, so a call never mixes a default opening with custom instructions. The same applies when a chosen opening is too big for the dial request.
 - Four older backend tests fail with or without these changes (calling-window and holiday tests: `sales-call-gates`, `sales-service`, `sales-phase2-followups`).
 
 
@@ -314,7 +315,7 @@ How to read it: drafts never reach a live call. Publishing and rollback each swa
 Admin edits on the page -> draft -> validate -> preview -> publish (one DB transaction)
 
 Worker dispatches a call (service.ts ~1685)
-  1. resolve published versions for this call type + shared + rules      (300 ms limit; any failure = defaults)
+  1. resolve published versions for this call type + shared + rules      (5 seconds limit; any failure = defaults)
   2. decide the opening: returning-contact opening if the lead has memory, else the normal one
   3. save the version numbers on the plan (script_versions)               (a retried dial keeps the same versions)
   4. bridge.dial({... , script: { version, opening } })                   (small; see size budget)
@@ -335,7 +336,7 @@ Why this shape (each point was a failure in the first draft):
 - **Versions are saved at dispatch**, so a publish between dispatch and pickup cannot give the opening of version 3 and the instructions of version 4.
 - **The backend picks new or returning opening**, because only the backend knows the lead's memory at dispatch time.
 
-Time impact: one read before dialling, with a 300 ms limit; one read at setup, in parallel with an existing one; no new request on the person's critical path. Not measured yet. The build logs dispatch and setup time with and without a script and compares them before the flag is turned on.
+Time impact: one read before dialling, with a 5 seconds limit; one read at setup, in parallel with an existing one; no new request on the person's critical path. Not measured yet. The build logs dispatch and setup time with and without a script and compares them before the flag is turned on.
 
 ### 5.1 Call timeline
 
@@ -353,7 +354,7 @@ sequenceDiagram
   Adm->>BE: save draft, preview, publish
   BE->>DB: publish function (one transaction)
   Note over Wk,DB: Later, when a plan is due
-  Wk->>DB: read published versions (300 ms limit)
+  Wk->>DB: read published versions (5 seconds limit)
   alt read fails or times out
     Wk->>Br: dial without script (defaults)
   else ok
@@ -411,7 +412,7 @@ Authentication (copy `sophie-mail.routes.ts`): `requireSuperAdminOrSetup`, then 
 Dispatch (in `service.ts`, next to `bridge.dial`):
 
 ```ts
-const resolved = await resolveForDispatch(repo, tenantId, plan.callType, { returning: leadHasMemory });  // never throws, 300 ms, null on any failure
+const resolved = await resolveForDispatch(repo, tenantId, plan.callType, { returning: leadHasMemory });  // never throws, 5 seconds, null on any failure
 if (resolved) await planRepo.saveScriptVersions(plan.id, resolved.versions);
 const dialBody = { /* existing fields */, script: resolved ? { version: resolved.version, opening: resolved.opening } : undefined };
 // drop the custom opening if JSON.stringify(dialBody) > 3500 bytes
@@ -548,7 +549,7 @@ No frontend test runner exists. Frontend coverage is the manual checklist in sec
 
 Backend (`node --import tsx --test`, add each new file to the `test:ai` list in `package.json`):
 - `tests/sales-call-scripts.test.ts`: validation (good scripts; missing AI disclosure, wrong brand, unknown placeholder, quote or newline, both name placeholders, link, price, too long, over 900 bytes), draft and publish and rollback, one published and one draft, conflict 409, wrong role and setup-secret rejected, a different configured tenant sees none.
-- `tests/sales-call-scripts-dispatch.test.ts`: published (never draft) is sent; versions saved on the plan; retry keeps versions; returning contact uses the returning opening; dial body over 3,500 bytes drops the custom opening; failure or 300 ms timeout falls back; flag off sends nothing.
+- `tests/sales-call-scripts-dispatch.test.ts`: published (never draft) is sent; versions saved on the plan; retry keeps versions; returning contact uses the returning opening; dial body over 3,500 bytes drops the custom opening; failure or 5 seconds timeout falls back; flag off sends nothing.
 - `tests/sales-call-rules.test.ts`: required content per protected rule (booking CONFIRMED wording, handoff, recording, core, **brief, campaign**); demo screens limited to `verifiedRoutes`.
 - `get_call_script` is not in the tool list the model sees and is scoped by the scope token.
 
