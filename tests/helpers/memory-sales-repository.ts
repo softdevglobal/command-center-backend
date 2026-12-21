@@ -31,6 +31,7 @@ export function createMemorySalesRepository(clock: () => Date = () => new Date()
   const repository: SalesRepository = {
     async insertLead(lead) { if (leads.has(lead.id)) return false; leads.set(lead.id, copy(lead)); return true; },
     async getLead(tenantId, id) { const lead = leads.get(id); return lead && lead.tenantId === tenantId ? copy(lead) : null; },
+    async findLeadsByPhone(tenantId, phone) { return copy([...leads.values()].filter(lead => lead.tenantId === tenantId && lead.phone === phone && !lead.deletedAt).slice(0, 2)); },
     async listLeads(tenantId, query) {
       let rows = [...leads.values()].filter(lead => lead.tenantId === tenantId && !lead.deletedAt && (!query.stage || lead.stage === query.stage));
       rows.sort((a, b) => (b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id)));
@@ -60,6 +61,7 @@ export function createMemorySalesRepository(clock: () => Date = () => new Date()
       plans.set(plan.id, copy(plan));
       return "inserted";
     },
+    async insertInboundPlan(plan) { if (plans.has(plan.id)) return false; plans.set(plan.id, copy(plan)); return true; },
     async getPlan(tenantId, id) { const plan = plans.get(id); return plan && plan.tenantId === tenantId ? copy(plan) : null; },
     async listPlans(tenantId, leadId) { return copy([...plans.values()].filter(plan => plan.tenantId === tenantId && plan.leadId === leadId && !plan.deletedAt)); },
     async openPlanIds(tenantId, leadIds) {
