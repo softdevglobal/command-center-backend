@@ -13,12 +13,14 @@ export interface SalesRepository {
   /** False when the id already exists. */
   insertLead(lead: LeadRecord): Promise<boolean>;
   getLead(tenantId: string, id: string): Promise<LeadRecord | null>;
+  findLeadsByPhone(tenantId: string, phone: string): Promise<LeadRecord[]>;
   listLeads(tenantId: string, query: { limit: number; after?: { createdAt: string; id: string }; stage?: SalesStage; offset?: number }): Promise<LeadRecord[]>;
   /** Applies the patch and raises the version only when the stored version matches. Null otherwise. */
   updateLead(tenantId: string, id: string, expectedVersion: number, patch: LeadPatch): Promise<LeadRecord | null>;
   countLeadsByStage(tenantId: string): Promise<Partial<Record<SalesStage, number>>>;
 
   insertPlan(plan: CallPlanRecord): Promise<"inserted" | "duplicate" | "open_plan_exists">;
+  insertInboundPlan(plan: CallPlanRecord): Promise<boolean>;
   getPlan(tenantId: string, id: string): Promise<CallPlanRecord | null>;
   listPlans(tenantId: string, leadId: string): Promise<CallPlanRecord[]>;
   /** Lead id to its open (pending, approved or dialling) plan id. */
@@ -228,6 +230,12 @@ export function createSupabaseSalesRepository(client: () => SupabaseClient = dat
       if (result.error) fail("read lead");
       return result.data ? toLead(result.data as Row) : null;
     },
+    async findLeadsByPhone(tenantId, phone) {
+      const result = await client().from("sales_pipeline_leads").select("*").eq("tenant_id", tenantId)
+        .eq("product", "trade").eq("phone", phone).is("deleted_at", null).limit(2);
+      if (result.error) fail("find lead by phone");
+      return (result.data ?? []).map(row => toLead(row as Row));
+    },
     async listLeads(tenantId, query) {
       let request = client().from("sales_pipeline_leads").select("*").eq("tenant_id", tenantId).eq("product", "trade").is("deleted_at", null);
       if (query.stage) request = request.eq("stage", query.stage);
@@ -273,6 +281,18 @@ export function createSupabaseSalesRepository(client: () => SupabaseClient = dat
       }
       if (result.error) fail("insert call plan");
       return "inserted";
+    },
+    async insertInboundPlan(plan) {
+      const result = await client().from("sales_outbound_call_plans").insert({
+        id: plan.id, tenant_id: plan.tenantId, lead_id: plan.leadId, state: "ANSWERED", eligibility: "UNVERIFIED",
+        due_at: plan.dueAt, timezone: plan.timezone, reason: plan.reason, call_type: plan.callType,
+        conversation_style: plan.conversationStyle, objective: plan.objective, talking_points: plan.talkingPoints,
+        must_avoid: plan.mustAvoid, context_note: plan.contextNote, dialled: false, call_id: plan.callId,
+        result_code: "INBOUND_CALLBACK", created_by: plan.createdBy, created_at: plan.createdAt, updated_at: plan.updatedAt,
+      });
+      if (isUniqueViolation(result.error)) return false;
+      if (result.error) fail("insert inbound call");
+      return true;
     },
     async getPlan(tenantId, id) {
       const result = await client().from("sales_outbound_call_plans").select("*").eq("tenant_id", tenantId).eq("id", id).maybeSingle();

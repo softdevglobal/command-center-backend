@@ -1,4 +1,5 @@
 import { SalesError } from "../../modules/sales/errors.js";
+import { timingSafeEqual } from "node:crypto";
 import { saveSalesTranscript } from "../../modules/sales/transcripts.js";
 import { Router } from "express";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -34,6 +35,23 @@ export const salesToolDescriptions: Record<SalesToolName, string> = {
 
 export function createSalesTradeMcpRouter(options: { service?: SalesService; config?: () => SalesConfig; now?: () => Date } = {}) {
   const router = Router();
+  // The bridge resolves an incoming caller before opening the call-scoped MCP session.
+  router.post("/inbound", async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    const config = (options.config ?? salesConfig)();
+    const expected = Buffer.from(`Bearer ${config.controlSecret ?? ""}`);
+    const actual = Buffer.from(req.header("authorization") ?? "");
+    if (!config.enabled || !config.tenantId || !config.scopeSecret || !config.controlSecret ||
+        actual.length !== expected.length || !timingSafeEqual(actual, expected)) {
+      res.status(401).json({ error: "Unauthorized" }); return;
+    }
+    try {
+      const service = options.service ?? (await import("../../modules/sales/default.js")).salesService;
+      res.json(await service.openInboundCall(req.body?.phone, req.body?.callId));
+    } catch (error) {
+      res.status(error instanceof SalesError ? error.status : 503).json({ error: "Inbound Sales lookup unavailable." });
+    }
+  });
   router.use((req, res, next) => {
     res.setHeader("Cache-Control", "no-store");
     const config = (options.config ?? salesConfig)();

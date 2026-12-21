@@ -1919,7 +1919,40 @@ export function createSalesService(deps: SalesDependencies) {
 
   const messaging = { blockedReason: messageBlockedReason };
 
-  return { admin, runTool, availableTools, worker, handleProductEvent, handleDemoEvent, handleProvisionResolved, isSalesStage, messaging };
+  /** Bind one inbound phone call to exactly one active lead. A phone number is a hint, never identity proof. */
+  async function openInboundCall(rawPhone: string, callId: string) {
+    const config = deps.config();
+    if (!config.enabled || !config.tenantId || !config.scopeSecret) throw notConfigured("Sales inbound calls");
+    const phone = typeof rawPhone === "string" ? normalizePhone(rawPhone) : null;
+    if (!phone || !isAustralianDiallable(phone) || !z.string().uuid().safeParse(callId).success)
+      throw new SalesError(400, "INVALID_INBOUND_CALL", "Invalid inbound call details.");
+    const matches = await repo.findLeadsByPhone(config.tenantId, phone);
+    if (matches.length !== 1) return { status: matches.length ? "AMBIGUOUS" as const : "UNKNOWN" as const };
+    const lead = matches[0]!;
+    const planId = createHash("sha256").update(`sales-inbound:v1:${config.tenantId}:${callId}`).digest("hex");
+    const existing = await repo.getPlan(config.tenantId, planId);
+    if (existing && (existing.leadId !== lead.id || existing.callId !== callId || existing.resultCode !== "INBOUND_CALLBACK"))
+      throw new SalesError(409, "CALL_CONFLICT", "Inbound call conflict.");
+    if (!existing) {
+      const at = iso();
+      const plan: CallPlanRecord = {
+        id: planId, tenantId: config.tenantId, leadId: lead.id, state: "ANSWERED", eligibility: "UNVERIFIED",
+        dueAt: at, timezone: lead.timezone, reason: "Customer called Sales back", callType: "callback",
+        conversationStyle: "direct", objective: "Understand why the customer called back and agree the next step.",
+        talkingPoints: [], mustAvoid: [], contextNote: "Inbound callback. Confirm identity before sharing lead information.",
+        dialled: false, callId, approvedBy: null, approvedAt: null, approvedLeadVersion: null,
+        attempts: 0, leaseUntil: null, resultCode: "INBOUND_CALLBACK", createdBy: "sales-inbound",
+        createdAt: at, updatedAt: at, deletedAt: null,
+      };
+      if (!await repo.insertInboundPlan(plan)) throw new SalesError(409, "CALL_CONFLICT", "Inbound call conflict.");
+      await audit(config.tenantId, lead.id, { type: "system", id: "sales-inbound" }, "call.inbound", { callId });
+    }
+    return { status: "MATCHED" as const, leadId: lead.id, contactName: lead.contactName, businessName: lead.businessName,
+      phone, callType: "callback" as const,
+      scopeToken: createScopeToken({ product: "trade", tenantId: config.tenantId, leadId: lead.id, planId, callId, phone }, config.scopeSecret, now()) };
+  }
+
+  return { admin, runTool, availableTools, worker, handleProductEvent, handleDemoEvent, handleProvisionResolved, isSalesStage, messaging, openInboundCall };
 }
 
 export type SalesService = ReturnType<typeof createSalesService>;
