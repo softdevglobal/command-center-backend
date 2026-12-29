@@ -35,10 +35,13 @@ const DEFAULT_QUEUE_NAME = "Sales";
 
 export class SmsServiceError extends Error {
   readonly status: number;
+  /** What TextBee itself answered, when the error came from its reply. */
+  readonly upstreamStatus: number | undefined;
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, upstreamStatus?: number) {
     super(message);
     this.status = status;
+    this.upstreamStatus = upstreamStatus;
   }
 }
 
@@ -453,6 +456,8 @@ export async function resolveSmsActor(input: {
 export async function sendTextBeeSms(input: {
   recipient: string;
   message: string;
+  /** TextBee sends one text per key for 24 hours: a repeat gets the first answer back. */
+  idempotencyKey?: string;
 }): Promise<{ textbeeMessageId: string | null; response: unknown }> {
   const recipient = cleanRequired(input.recipient, "recipient");
   const message = cleanRequired(input.message, "message");
@@ -481,6 +486,7 @@ export async function sendTextBeeSms(input: {
     headers: {
       "Content-Type": "application/json",
       "x-api-key": config.apiKey,
+      ...(input.idempotencyKey ? { "Idempotency-Key": input.idempotencyKey } : {}),
     },
     body: JSON.stringify(body),
   });
@@ -500,7 +506,8 @@ export async function sendTextBeeSms(input: {
       typeof parsed === "string" ? parsed : JSON.stringify(parsed ?? {});
     throw new SmsServiceError(
       502,
-      `TextBee send failed with HTTP ${response.status}: ${detail.slice(0, 500)}`
+      `TextBee send failed with HTTP ${response.status}: ${detail.slice(0, 500)}`,
+      response.status
     );
   }
 

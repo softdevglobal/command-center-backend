@@ -53,6 +53,17 @@ export function parseHolidays(holidays: string | undefined, years: string | unde
   return { years: confirmed, national, byState };
 }
 
+/** The configured calendar plus the dates and confirmed years added from the Sales tab. It only ever adds. */
+export function mergeHolidays(base: HolidayCalendar, added: readonly { date: string; state: string }[], years: readonly number[]): HolidayCalendar {
+  const national = new Set(base.national);
+  const byState = new Map([...base.byState].map(([state, dates]) => [state, new Set(dates)] as const));
+  for (const { date, state } of added) {
+    if (!state) national.add(date);
+    else byState.set(state as AuState, (byState.get(state as AuState) ?? new Set<string>()).add(date));
+  }
+  return { years: new Set([...base.years, ...years]), national, byState };
+}
+
 export type GateHold = { code: string; message: string };
 const hold = (code: string, message: string): GateHold => ({ code, message });
 
@@ -66,15 +77,17 @@ export type WindowMode = "pilot" | "standard";
 export function windowHold(input: { instant: Date; timeZone: string; mode: WindowMode; blockedDates: ReadonlySet<string>; calendar: HolidayCalendar }): GateHold | null {
   const { instant, timeZone, mode, blockedDates, calendar } = input;
   if (!isValidTimeZone(timeZone) || Number.isNaN(instant.getTime())) return hold("TIMEZONE_INVALID", "The contact's time zone or the call time is not valid, so the calling window cannot be checked.");
+  const local = localParts(instant, timeZone);
+  const states = statesForZone(timeZone);
+  const publicHoliday = calendar.national.has(local.date) || states.some(state => calendar.byState.get(state)?.has(local.date));
   if (mode === "standard") {
+    if (publicHoliday) return hold("HOLIDAY", "That date is a public holiday where the contact is.");
     return withinCallingHours(instant, timeZone, blockedDates) ? null : hold("OUTSIDE_CALLING_WINDOW", "That time is outside the allowed calling hours for the contact's time zone.");
   }
-  const local = localParts(instant, timeZone);
   if (blockedDates.has(local.date)) return hold("HOLIDAY", "That date is blocked for calls.");
   if (!calendar.years.has(local.year)) return hold("HOLIDAY_CALENDAR_STALE", `No public holiday dates are confirmed for ${local.year}, so no pilot call can be made.`);
-  const states = statesForZone(timeZone);
   if (!states.length) return hold("STATE_UNKNOWN", "The contact's time zone does not identify an Australian state, so holidays cannot be checked.");
-  if (calendar.national.has(local.date) || states.some(state => calendar.byState.get(state)?.has(local.date))) return hold("HOLIDAY", "That date is a public holiday where the contact is.");
+  if (publicHoliday) return hold("HOLIDAY", "That date is a public holiday where the contact is.");
   const minutes = local.hour * 60 + local.minute;
   const weekday = local.weekday >= 1 && local.weekday <= 5;
   return weekday && minutes >= 9 * 60 && minutes < 17 * 60 ? null : hold("OUTSIDE_CALLING_WINDOW", "The pilot calls only on weekdays from 9am to 5pm in the contact's time zone.");

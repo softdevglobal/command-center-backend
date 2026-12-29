@@ -154,6 +154,14 @@ export type AuditRecord = {
   createdAt: string;
 };
 
+/** A public holiday added from the Sales tab. An empty state means it applies nationally. */
+export type HolidayRecord = { date: string; state: string; name: string; createdBy: string; createdAt: string };
+export type ConsentPurpose = "requested" | "marketing";
+/** What a person agreed to, per channel and purpose, with when and how. */
+export type ConsentRecord = {
+  tenantId: string; leadId: string; channel: ContactChannel; purpose: ConsentPurpose;
+  status: "granted" | "withdrawn"; source: string; evidence: string; recordedAt: string;
+};
 export type SettingsRecord = { paused: boolean; updatedBy: string; updatedAt: string };
 
 export type ContactChannel = "call" | "sms" | "email";

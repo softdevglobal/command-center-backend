@@ -2,6 +2,8 @@ import { createSupabasePlanFactsStore, currentFacts, SYDNEY_TODAY } from "../sup
 import { publishedPriceList } from "../super-rag/price-list.js";
 import { publishedFeatureFacts } from "../super-rag/feature-facts.js";
 import { defaultSearchDependencies, searchSuperKnowledge } from "../super-rag/search.js";
+import { getFirebaseBlueApp } from "../../db/firebase/firebase.blue.js";
+import { createTradePaymentCatalogue } from "./trade-price-catalogue.js";
 import { createSalesBridgeClient, type SalesBridgeClient } from "./bridge-client.js";
 import { createDemoSlotsAdmin } from "./demo-slots-admin.js";
 import { noCalendar, type DemoCalendar } from "./demo-calendar.js";
@@ -82,6 +84,17 @@ export const salesService = createSalesService({
   planInformation: async question => await publishedPriceList("trade").catch(() => null) ?? searchTradeInformation(question),
   featureFacts: async () => await publishedFeatureFacts("trade"),
   planFacts: async plan => currentFacts(await createSupabasePlanFactsStore().list(), SYDNEY_TODAY(new Date()), plan),
+  // A price is quoted only when it was published in Command Center and agrees with Trade's plan record.
+  priceCheck: {
+    facts: () => createSupabasePlanFactsStore().list(),
+    payment: createTradePaymentCatalogue({
+      plans: async collection => {
+        const app = getFirebaseBlueApp();
+        if (!app) throw new Error("Trade's plans can not be read.");
+        return (await app.firestore().collection(collection).get()).docs.map(doc => doc.data());
+      },
+    }),
+  },
   // Call memory is off unless AI_SALES_CALL_MEMORY=true. It is built from the saved call outcome; no model sees a transcript.
   ...(process.env.AI_SALES_CALL_MEMORY === "true" ? { memoryStore: createSupabaseLeadMemoryStore() } : {}),
   reminderMailer: zeptoReminderMailer,

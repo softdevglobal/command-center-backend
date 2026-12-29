@@ -4,7 +4,7 @@ import { isCallType, isConversationStyle } from "./call-types.js";
 import type { SalesStage } from "./stages.js";
 import { CALL_SENTIMENTS, type CallSentiment } from "./types.js";
 import type {
-  ActionRecord, AuditRecord, HandoffRecord, MetricsFacts, SignoffArea, SignoffRecord, StopRecord, CallOutcomeRecord, CallPlanRecord, ContactChannel, DemoEventRecord, DemoLinkRecord, DemoLinkState, DncrCheckRecord, InboxEventRecord, LeadPatch, LeadRecord,
+  ActionRecord, AuditRecord, HandoffRecord, MetricsFacts, SignoffArea, SignoffRecord, StopRecord, CallOutcomeRecord, CallPlanRecord, ContactChannel, DemoEventRecord, DemoLinkRecord, DemoLinkState, ConsentRecord, DncrCheckRecord, HolidayRecord, InboxEventRecord, LeadPatch, LeadRecord,
   PermissionStatus, PlanPatch, PlanState, SettingsRecord, StageEventRecord, TaskPatch, TaskRecord, TaskStatus, Timeline,
 } from "./types.js";
 
@@ -104,6 +104,16 @@ export interface SalesRepository {
 
   getSettings(): Promise<SettingsRecord>;
   setPaused(paused: boolean, actorId: string, at: string): Promise<SettingsRecord>;
+  /** One record per lead, channel and purpose: the latest answer. */
+  saveConsent(consent: ConsentRecord): Promise<void>;
+  listConsents(tenantId: string, leadId: string): Promise<ConsentRecord[]>;
+  /** Holidays added from the Sales tab, by date, and the years a person has confirmed. */
+  listHolidays(): Promise<HolidayRecord[]>;
+  listHolidayYears(): Promise<number[]>;
+  /** Adding the same date and state again keeps one row. */
+  saveHoliday(holiday: HolidayRecord): Promise<void>;
+  deleteHoliday(date: string, state: string): Promise<void>;
+  setHolidayYear(year: number, confirmed: boolean, actorId: string, at: string): Promise<void>;
 }
 
 type Row = Record<string, unknown>;
@@ -213,6 +223,9 @@ function demoLinkRow(row: Row): DemoLinkRecord {
     recipientHash: str(row.recipient_hash), state: str(row.state) as DemoLinkState, expiresAt: str(row.expires_at), createdAt: str(row.created_at), updatedAt: str(row.updated_at),
   };
 }
+
+/** The holiday tables have not been created yet (scripts/add-sales-holidays.sql), so nothing can have been saved in them. */
+const tableMissing = (error: { code?: string }) => error.code === "42P01" || error.code === "PGRST205";
 
 export function createSupabaseSalesRepository(client: () => SupabaseClient = database): SalesRepository {
   return {
@@ -682,6 +695,45 @@ export function createSupabaseSalesRepository(client: () => SupabaseClient = dat
       };
     },
 
+    async saveConsent(consent) {
+      const result = await client().from("sales_consents").upsert({
+        tenant_id: consent.tenantId, lead_id: consent.leadId, channel: consent.channel, purpose: consent.purpose,
+        status: consent.status, source: consent.source, evidence: consent.evidence, recorded_at: consent.recordedAt,
+      }, { onConflict: "tenant_id,lead_id,channel,purpose" });
+      if (result.error) fail("save consent");
+    },
+    async listConsents(tenantId, leadId) {
+      const result = await client().from("sales_consents").select("*").eq("tenant_id", tenantId).eq("lead_id", leadId);
+      // Without the table (scripts/add-sales-consents.sql) no consent exists, so marketing stays blocked.
+      if (result.error) { if (tableMissing(result.error)) return []; fail("read consents"); }
+      return ((result.data ?? []) as Row[]).map(row => ({
+        tenantId: str(row.tenant_id), leadId: str(row.lead_id), channel: str(row.channel) as ConsentRecord["channel"], purpose: str(row.purpose) as ConsentRecord["purpose"],
+        status: str(row.status) as ConsentRecord["status"], source: str(row.source), evidence: str(row.evidence), recordedAt: str(row.recorded_at),
+      }));
+    },
+    async listHolidays() {
+      const result = await client().from("sales_holidays").select("holiday_date,state,name,created_by,created_at").order("holiday_date").order("state").limit(1000);
+      if (result.error) { if (tableMissing(result.error)) return []; fail("read holidays"); }
+      return ((result.data ?? []) as Row[]).map(row => ({ date: str(row.holiday_date), state: str(row.state), name: str(row.name), createdBy: str(row.created_by), createdAt: str(row.created_at) }));
+    },
+    async listHolidayYears() {
+      const result = await client().from("sales_holiday_years").select("year").order("year").limit(100);
+      if (result.error) { if (tableMissing(result.error)) return []; fail("read holiday years"); }
+      return ((result.data ?? []) as Row[]).map(row => Number(row.year));
+    },
+    async saveHoliday(holiday) {
+      const result = await client().from("sales_holidays").upsert({ holiday_date: holiday.date, state: holiday.state, name: holiday.name, created_by: holiday.createdBy, created_at: holiday.createdAt }, { onConflict: "holiday_date,state" });
+      if (result.error) fail("save holiday");
+    },
+    async deleteHoliday(date, state) {
+      const result = await client().from("sales_holidays").delete().eq("holiday_date", date).eq("state", state);
+      if (result.error) fail("delete holiday");
+    },
+    async setHolidayYear(year, confirmed, actorId, at) {
+      const table = client().from("sales_holiday_years");
+      const result = confirmed ? await table.upsert({ year, confirmed_by: actorId, confirmed_at: at }, { onConflict: "year" }) : await table.delete().eq("year", year);
+      if (result.error) fail("save holiday year");
+    },
     async getSettings() {
       const result = await client().from("sales_agent_settings").select("paused,updated_by,updated_at").eq("product", "trade").maybeSingle();
       if (result.error) fail("read settings");

@@ -108,7 +108,7 @@ test("message rules: a requested message needs a destination and no opt-out; mar
   const lead = (await fx.repository.getLead(TENANT, withEmail.id))!;
   assert.equal(await fx.service.messaging.blockedReason(TENANT, lead, "email", "requested"), null);
   assert.equal((await fx.service.messaging.blockedReason(TENANT, lead, "email", "marketing"))?.code, "NO_MARKETING_CONSENT");
-  await fx.repository.upsertPermission({ tenantId: TENANT, leadId: lead.id, channel: "email", status: "granted", source: "test", updatedAt: fx.now().toISOString() });
+  await fx.service.admin.recordConsent(lead.id, { channel: "email", purpose: "marketing", status: "granted", evidence: "Ticked the box on the form" }, STAFF);
   assert.equal(await fx.service.messaging.blockedReason(TENANT, lead, "email", "marketing"), null);
   await fx.repository.upsertPermission({ tenantId: TENANT, leadId: lead.id, channel: "email", status: "refused", source: "test", updatedAt: fx.now().toISOString() });
   assert.equal((await fx.service.messaging.blockedReason(TENANT, lead, "email", "requested"))?.code, "CHANNEL_REFUSED");

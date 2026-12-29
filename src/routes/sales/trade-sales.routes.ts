@@ -122,6 +122,13 @@ export function createTradeSalesRouter(options: { service?: SalesService; author
   router.get("/pipeline", handle(200, (sales, req) => sales.admin.pipeline(req.query)));
   router.get("/settings", handle(200, sales => sales.admin.settings()));
   router.post("/settings/pause", handle(200, (sales, req, actor) => sales.admin.setPaused(req.body, actor)));
+  router.get("/holidays", handle(200, sales => sales.admin.holidays()));
+  router.post("/holidays", handle(201, (sales, req, actor) => sales.admin.addHoliday(req.body, actor)));
+  router.post("/holidays/remove", handle(200, (sales, req, actor) => sales.admin.removeHoliday(req.body, actor)));
+  router.post("/holidays/years", handle(200, (sales, req, actor) => sales.admin.setHolidayYear(req.body, actor)));
+  router.get("/leads/:id/consents", handle(200, (sales, req) => sales.admin.consents(param(req, "id"))));
+  router.post("/leads/:id/consents", handle(201, (sales, req, actor) => sales.admin.recordConsent(param(req, "id"), req.body, actor)));
+  router.get("/exceptions", handle(200, sales => sales.admin.exceptions()));
   router.get("/tasks", handle(200, sales => sales.admin.dueTasks()));
   router.post("/tasks/:taskId/done", handle(200, (sales, req, actor) => sales.admin.completeTask(param(req, "taskId"), actor)));
   router.get("/events/unmatched", handle(200, sales => sales.admin.unmatchedEvents()));

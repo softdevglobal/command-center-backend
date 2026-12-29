@@ -1,7 +1,7 @@
 import type { SalesRepository } from "../../src/modules/sales/repository.js";
 import type { SalesStage } from "../../src/modules/sales/stages.js";
 import type {
-  ActionRecord, AuditRecord, HandoffRecord, MetricsFacts, SignoffRecord, StopRecord, CallOutcomeRecord, CallPlanRecord, DemoEventRecord, DemoLinkRecord, DncrCheckRecord, InboxEventRecord, LeadRecord, PermissionStatus, StageEventRecord, TaskRecord,
+  ActionRecord, AuditRecord, HandoffRecord, MetricsFacts, SignoffRecord, StopRecord, CallOutcomeRecord, CallPlanRecord, DemoEventRecord, DemoLinkRecord, DncrCheckRecord, InboxEventRecord, LeadRecord, ConsentRecord, HolidayRecord, PermissionStatus, StageEventRecord, TaskRecord,
 } from "../../src/modules/sales/types.js";
 
 /** In-memory SalesRepository with the same rules as the SQL: versions, dedupe keys, one open plan, leases. */
@@ -25,10 +25,20 @@ export function createMemorySalesRepository(clock: () => Date = () => new Date()
   const audit: (AuditRecord & { id: string })[] = [];
   let settings = { paused: false, updatedBy: "system", updatedAt: "" };
   let auditId = 0;
+  const holidays = new Map<string, HolidayRecord>();
+  const consents = new Map<string, ConsentRecord>();
+  const holidayYears = new Set<number>();
   const copy = <T>(value: T): T => structuredClone(value);
   const OPEN = ["PENDING_REVIEW", "APPROVED", "DIAL_REQUESTED"];
 
   const repository: SalesRepository = {
+    async saveConsent(consent) { consents.set(`${consent.leadId}:${consent.channel}:${consent.purpose}`, copy(consent)); },
+    async listConsents(tenantId, leadId) { return copy([...consents.values()].filter(item => item.tenantId === tenantId && item.leadId === leadId)); },
+    async listHolidays() { return copy([...holidays.values()].sort((a, b) => a.date.localeCompare(b.date) || a.state.localeCompare(b.state))); },
+    async listHolidayYears() { return [...holidayYears].sort((a, b) => a - b); },
+    async saveHoliday(holiday) { holidays.set(`${holiday.date}:${holiday.state}`, copy(holiday)); },
+    async deleteHoliday(date, state) { holidays.delete(`${date}:${state}`); },
+    async setHolidayYear(year, confirmed) { if (confirmed) holidayYears.add(year); else holidayYears.delete(year); },
     async insertLead(lead) { if (leads.has(lead.id)) return false; leads.set(lead.id, copy(lead)); return true; },
     async getLead(tenantId, id) { const lead = leads.get(id); return lead && lead.tenantId === tenantId ? copy(lead) : null; },
     async findLeadsByPhone(tenantId, phone) { return copy([...leads.values()].filter(lead => lead.tenantId === tenantId && lead.phone === phone && !lead.deletedAt).slice(0, 2)); },

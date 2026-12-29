@@ -28,7 +28,7 @@ const SEND_TIMEOUT_MS = 12_000;
 export function createLiveMessageSender(deps: {
   config: () => MessageSenderConfig;
   mailer?: ReminderMailer;
-  sms?: (input: { recipient: string; message: string }) => Promise<unknown>;
+  sms?: (input: { recipient: string; message: string; idempotencyKey?: string }) => Promise<unknown>;
 }): MessageSender {
   const mailer = deps.mailer ?? zeptoReminderMailer;
   const sms = deps.sms ?? sendTextBeeSms;
@@ -49,7 +49,10 @@ export function createLiveMessageSender(deps: {
       if (input.channel === "sms") {
         const to = normalizePhone(input.to);
         if (!to) return { ok: false, code: "REJECTED" };
-        result = await guard(async () => { await sms({ recipient: to, message: text }); return { ok: true }; });
+        const attempt = () => guard(async () => { await sms({ recipient: to, message: text, idempotencyKey: input.key }); return { ok: true }; });
+        result = await attempt();
+        // Not knowing whether it went, ask again with the same key: TextBee answers for the first one and sends nothing twice.
+        if (!result.ok && result.code === "UNKNOWN") result = await attempt();
       } else {
         const to = normalizeEmail(input.to);
         if (!to) return { ok: false, code: "REJECTED" };
@@ -74,6 +77,8 @@ async function guard(run: () => Promise<MessageSendResult>): Promise<MessageSend
       new Promise<MessageSendResult>(resolve => setTimeout(() => resolve({ ok: false, code: "UNKNOWN" }), SEND_TIMEOUT_MS).unref()),
     ]);
   } catch (error) {
+    // TextBee failing, or still working on the first request, does not say the text was not sent.
+    if (error instanceof SmsServiceError && (error.upstreamStatus === 409 || (error.upstreamStatus ?? 0) >= 500)) return { ok: false, code: "UNKNOWN" };
     if (error instanceof SmsServiceError) return { ok: false, code: error.status === 500 ? "UNAVAILABLE" : "REJECTED" };
     return { ok: false, code: "UNKNOWN" };
   }
