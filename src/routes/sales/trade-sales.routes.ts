@@ -4,6 +4,7 @@ import { Router, type Request, type Response } from "express";
 import { salesConfig, type SalesConfig } from "../../modules/sales/config.js";
 import { SalesError } from "../../modules/sales/errors.js";
 import { authorizeTradeSuperAdmin, type TradeSalesAuthorizer } from "../../modules/sales/trade-auth.js";
+import { getLeadBrief, saveLeadBrief } from "../../modules/sales/lead-brief.js";
 import type { DemoSlotsAdmin } from "../../modules/sales/demo-slots-admin.js";
 import type { SalesService } from "../../modules/sales/service.js";
 import type { Actor } from "../../modules/sales/types.js";
@@ -47,6 +48,11 @@ export function createTradeSalesRouter(options: { service?: SalesService; author
     };
   const param = (req: Request, name: string) => String(req.params[name] ?? "");
   const query = (req: Request, name: string) => (typeof req.query[name] === "string" ? req.query[name] as string : undefined);
+  const tenantId = () => {
+    const id = (options.config ?? salesConfig)().tenantId;
+    if (!id) throw new SalesError(503, "NOT_CONFIGURED", "Trade Sales is not configured on this Command Center.");
+    return id;
+  };
 
   router.get("/demo-slots", handleSlots(200, slots => slots.list()));
   router.post("/demo-slots", handleSlots(201, (slots, req, actor) => slots.create(req.body, actor)));
@@ -63,6 +69,14 @@ export function createTradeSalesRouter(options: { service?: SalesService; author
   });
   router.patch("/leads/:id", handle(200, (sales, req, actor) => sales.admin.updateLead(param(req, "id"), req.body, actor)));
   router.delete("/leads/:id", handle(200, (sales, req, actor) => sales.admin.deleteLead(param(req, "id"), req.body ?? {}, actor)));
+  router.get("/leads/:id/brief", handle(200, (sales, req) => {
+    void sales;
+    return getLeadBrief(tenantId(), param(req, "id"));
+  }));
+  router.put("/leads/:id/brief", handle(200, (sales, req, actor) => {
+    void sales;
+    return saveLeadBrief(tenantId(), param(req, "id"), req.body, actor.id);
+  }));
   router.get("/leads/:id/timeline", handle(200, (sales, req) => sales.admin.timeline(param(req, "id"))));
 
   router.get("/leads/:id/call-plans", handle(200, (sales, req) => sales.admin.listPlans(param(req, "id"))));

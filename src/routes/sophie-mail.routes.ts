@@ -9,6 +9,7 @@ import { businessKnowledgeSchema, listBusinessKnowledge, saveBusinessKnowledge }
 import { indexKnowledgeEntry } from "../modules/super-rag/ingest.js";
 import { createSupabaseHistoryStore, findSimilarEntries, snapshotBeforeEdit } from "../modules/super-rag/admin.js";
 import { createSupabasePlanFactsStore, planFactSchema } from "../modules/super-rag/facts.js";
+import { purgeExpiredBusinessKnowledge } from "../modules/super-rag/knowledge-expiry.js";
 import { createSupabaseSuperRagRepository } from "../modules/super-rag/repository.js";
 import { defaultSearchDependencies, searchSuperKnowledge, type SearchStats } from "../modules/super-rag/search.js";
 
@@ -52,10 +53,13 @@ router.use(requireSuperAdminOrSetup, (_req, res, next) => {
 });
 
 router.get("/knowledge", async (_req, res) => {
-  try { res.json({ data: await listBusinessKnowledge() }); }
+  try {
+    await purgeExpiredBusinessKnowledge();
+    res.json({ data: await listBusinessKnowledge() });
+  }
   catch (error) {
     console.error("[sophie-mail] Business information load failed", error instanceof Error ? error.message : "unknown");
-    res.status(503).json({ error: "Could not load business information. Check that its database migration has been applied." });
+    res.status(503).json({ error: "Could not load business information. Check that its knowledge expiry migration has been applied." });
   }
 });
 
@@ -107,7 +111,8 @@ router.post("/knowledge/:id/restore", async (req, res) => {
     await snapshotBeforeEdit(id.data, actorId(res));
     const saved = await saveBusinessKnowledge(id.data, {
       scope: current.scope, product: current.product, businessName: current.business_name ?? "",
-      title: version.title, content: version.content, published: version.published,
+      title: version.title, content: version.content, source: version.source, owner: version.owner,
+      expiresAt: version.expiresAt, published: version.published,
     }, actorId(res)!);
     res.json({ data: saved, ...(await superRagIndexWarning(saved.id)) });
   } catch { res.status(503).json({ error: "Could not restore that version." }); }

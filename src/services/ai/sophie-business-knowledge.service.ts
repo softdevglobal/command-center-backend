@@ -5,16 +5,31 @@ export function businessNameKey(value: string): string {
   return value.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
 }
 
+const dateOnly = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Use a date like 2026-12-31.").refine(value => {
+  const parsed = new Date(`${value}T00:00:00.000Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}, "Enter a valid expiry date.");
+
 export const businessKnowledgeSchema = z.object({
   scope: z.enum(["bms_pros", "business"]),
   product: z.enum(["all", "black", "pink", "trade"]),
   businessName: z.string().trim().max(180).default(""),
   title: z.string().trim().min(3).max(200),
   content: z.string().trim().min(3).max(12000),
+  source: z.string().trim().max(500).default(""),
+  owner: z.string().trim().max(180).default(""),
+  expiresAt: dateOnly.nullable().default(null),
   published: z.boolean(),
 }).strict().superRefine((value, context) => {
   if (value.scope === "business" && businessNameKey(value.businessName).length < 3) {
     context.addIssue({ code: z.ZodIssueCode.custom, path: ["businessName"], message: "Enter the full business name." });
+  }
+  if (value.published && value.scope === "bms_pros" && ["all", "trade"].includes(value.product)) {
+    if (value.source.length < 3) context.addIssue({ code: z.ZodIssueCode.custom, path: ["source"], message: "Add a source before publishing this Trade information." });
+    if (value.owner.length < 2) context.addIssue({ code: z.ZodIssueCode.custom, path: ["owner"], message: "Add an owner before publishing this Trade information." });
+  }
+  if (value.expiresAt && value.expiresAt < new Date().toISOString().slice(0, 10)) {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ["expiresAt"], message: "That expiry date has passed; expired information is deleted automatically." });
   }
 });
 
@@ -34,7 +49,7 @@ function database() {
   return createSupabaseClient(url, key);
 }
 
-const publicColumns = "id,scope,product,business_name,title,content,published,updated_at";
+const publicColumns = "id,scope,product,business_name,title,content,fact_source,fact_owner,fact_expires_at,published,updated_at";
 
 export async function listBusinessKnowledge() {
   const result = await database().from("sophie_business_knowledge").select(publicColumns).order("updated_at", { ascending: false }).limit(500);
@@ -47,6 +62,7 @@ export async function saveBusinessKnowledge(id: string, input: BusinessKnowledge
   const result = await database().from("sophie_business_knowledge").upsert({
     id, scope: input.scope, product: input.product, business_name: businessName,
     business_key: businessNameKey(businessName), title: input.title, content: input.content,
+    fact_source: input.source, fact_owner: input.owner, fact_expires_at: input.expiresAt,
     published: input.published, updated_by: actorId, updated_at: new Date().toISOString(),
   }, { onConflict: "id" }).select(publicColumns).single();
   if (result.error) throw new Error("Could not save business information.");
@@ -61,6 +77,8 @@ export async function searchBusinessKnowledge(raw: unknown) {
   let query = database().from("sophie_business_knowledge")
     .select("id,scope,product,business_name,title,content,updated_at")
     .eq("published", true).eq("scope", input.scope);
+  // Null means the admin chose to keep this entry forever; dated entries stop being answer sources after expiry.
+  query = query.or(`fact_expires_at.is.null,fact_expires_at.gte.${new Date().toISOString().slice(0, 10)}`);
   if (input.scope === "business") query = query.eq("business_key", businessNameKey(input.businessName));
   if (input.product !== "all") query = query.in("product", ["all", input.product]);
   if (input.query) query = query.textSearch("search_document", input.query, { type: "websearch", config: "english" });

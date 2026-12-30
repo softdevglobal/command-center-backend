@@ -76,6 +76,13 @@ const leadInputSchema = z.object({
 }).strict();
 
 const createLeadSchema = z.object({ requestKey: z.string().uuid(), lead: leadInputSchema }).strict();
+const inboundLeadSchema = z.object({
+  callId: z.string().uuid(), phone: z.string().max(32), callerConfirmed: z.literal(true),
+  contactName: z.string().trim().min(1).max(120), businessName: z.string().trim().min(1).max(160),
+  tradeType: z.string().trim().min(1).max(80), location: z.string().trim().min(1).max(160),
+  email: z.string().trim().max(254).default("").refine(value => value === "" || z.string().email().safeParse(value).success),
+  notes: z.string().trim().max(1000).default(""),
+}).strict();
 const updateLeadSchema = z.object({
   expectedVersion: z.number().int().min(1),
   lead: leadInputSchema.optional(),
@@ -1667,7 +1674,12 @@ export function createSalesService(deps: SalesDependencies) {
       const plans = await repo.claimDuePlans(config.campaign ? 1 : 10, 300);
       counts.claimed = plans.length;
       for (const plan of plans) {
-        if (!config.campaign && plan.callType !== "callback") continue;
+        if (!config.campaign && plan.callType !== "callback") {
+          // Another worker with a campaign profile may place this call. Do not
+          // hold its database lease for five minutes when this worker skips it.
+          await repo.updatePlan(plan.tenantId, plan.id, ["APPROVED"], { leaseUntil: null, updatedAt: iso() });
+          continue;
+        }
         const stop = async (code: string, state: PlanState = "FAILED") => {
           counts.stopped++;
           await repo.updatePlan(plan.tenantId, plan.id, ["APPROVED"], { state, resultCode: code, leaseUntil: null, updatedAt: iso() });
@@ -1952,7 +1964,33 @@ export function createSalesService(deps: SalesDependencies) {
       scopeToken: createScopeToken({ product: "trade", tenantId: config.tenantId, leadId: lead.id, planId, callId, phone }, config.scopeSecret, now()) };
   }
 
-  return { admin, runTool, availableTools, worker, handleProductEvent, handleDemoEvent, handleProvisionResolved, isSalesStage, messaging, openInboundCall };
+  /** The bridge may save one new lead from an unmatched inbound call after the caller confirms the readback. */
+  async function createInboundLead(raw: unknown) {
+    const config = deps.config();
+    if (!config.enabled || !config.tenantId) throw notConfigured("Sales inbound calls");
+    const input = parse(inboundLeadSchema, raw);
+    const phone = normalizePhone(input.phone);
+    if (!phone || !isAustralianDiallable(phone)) throw new SalesError(400, "INVALID_INBOUND_CALL", "Invalid inbound phone.");
+    const id = sha256(`sales-inbound-lead:v1:${config.tenantId}:${input.callId}`);
+    const prior = await repo.getLead(config.tenantId, id);
+    if (prior) {
+      if (prior.phone !== phone || prior.deletedAt) throw new SalesError(409, "CALL_CONFLICT", "Inbound call conflict.");
+      return {status:"ALREADY_CREATED" as const, leadId:id};
+    }
+    if ((await repo.findLeadsByPhone(config.tenantId, phone)).length)
+      return {status:"EXISTING_NUMBER" as const};
+    const at = iso();
+    const fields = leadFields({businessName:input.businessName,contactName:input.contactName,email:input.email,
+      phone,tradeType:input.tradeType,location:input.location,timezone:"Australia/Melbourne",source:"inbound_call",
+      notes:input.notes,nextAction:"Review inbound Sales enquiry",nextActionAt:at});
+    const inserted = await repo.insertLead({id,tenantId:config.tenantId,product:"trade",stage:"screen",version:1,
+      ...fields,nextActionTaskId:null,qualification:{},createdBy:"sales-inbound",updatedBy:"sales-inbound",
+      createdAt:at,updatedAt:at,deletedAt:null});
+    if (inserted) await audit(config.tenantId,id,{type:"system",id:"sales-inbound"},"lead.created",{source:"inbound_call"});
+    return {status:inserted?"CREATED" as const:"ALREADY_CREATED" as const,leadId:id};
+  }
+
+  return { admin, runTool, availableTools, worker, handleProductEvent, handleDemoEvent, handleProvisionResolved, isSalesStage, messaging, openInboundCall, createInboundLead };
 }
 
 export type SalesService = ReturnType<typeof createSalesService>;

@@ -52,6 +52,22 @@ export function createSalesTradeMcpRouter(options: { service?: SalesService; con
       res.status(error instanceof SalesError ? error.status : 503).json({ error: "Inbound Sales lookup unavailable." });
     }
   });
+  router.post("/inbound/lead", async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    const config = (options.config ?? salesConfig)();
+    const expected = Buffer.from(`Bearer ${config.controlSecret ?? ""}`);
+    const actual = Buffer.from(req.header("authorization") ?? "");
+    if (!config.enabled || !config.tenantId || !config.controlSecret ||
+        actual.length !== expected.length || !timingSafeEqual(actual, expected)) {
+      res.status(401).json({error:"Unauthorized"}); return;
+    }
+    try {
+      const service = options.service ?? (await import("../../modules/sales/default.js")).salesService;
+      res.json(await service.createInboundLead(req.body));
+    } catch (error) {
+      res.status(error instanceof SalesError ? error.status : 503).json({error:"Could not create inbound Sales lead."});
+    }
+  });
   router.use((req, res, next) => {
     res.setHeader("Cache-Control", "no-store");
     const config = (options.config ?? salesConfig)();

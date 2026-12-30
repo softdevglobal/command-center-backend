@@ -49,3 +49,33 @@ test("inbound binding endpoint requires the bridge control secret", async () => 
     assert.equal((await response.json()).status, "MATCHED");
   } finally { await server.close(); }
 });
+
+test("an unknown inbound caller can create one lead for their confirmed calling number", async () => {
+  const fx = salesFixture();
+  const callId = randomUUID();
+  const payload = {callId,phone:"+61499999999",callerConfirmed:true,contactName:"Test Caller",
+    businessName:"Test Electrical",tradeType:"Electrical",location:"Melbourne",email:"",notes:"Asked about quotes"};
+  const first = await fx.service.createInboundLead(payload);
+  assert.equal(first.status,"CREATED");
+  assert.equal((await fx.service.createInboundLead(payload)).status,"ALREADY_CREATED");
+  assert.equal((await fx.service.openInboundCall(payload.phone,randomUUID())).status,"MATCHED");
+  assert.deepEqual(await fx.service.createInboundLead({...payload,callId:randomUUID()}),{status:"EXISTING_NUMBER"});
+  await assert.rejects(fx.service.createInboundLead({...payload,callerConfirmed:false}));
+});
+
+test("inbound lead creation endpoint requires the bridge control secret", async () => {
+  const fx = salesFixture();
+  const app = express();app.use(express.json());
+  app.use("/api/ai/mcp/sales/trade",createSalesTradeMcpRouter({service:fx.service,config:fx.config,now:fx.now}));
+  const server = await listen(app);
+  try {
+    const payload={callId:randomUUID(),phone:"+61499999999",callerConfirmed:true,contactName:"Test Caller",
+      businessName:"Test Electrical",tradeType:"Electrical",location:"Melbourne"};
+    const send=(secret:string)=>fetch(`${server.url}/api/ai/mcp/sales/trade/inbound/lead`,{method:"POST",
+      headers:{Authorization:`Bearer ${secret}`,"Content-Type":"application/json"},body:JSON.stringify(payload)});
+    assert.equal((await send("wrong")).status,401);
+    const response=await send(fx.config().controlSecret!);
+    assert.equal(response.status,200);
+    assert.equal((await response.json()).status,"CREATED");
+  }finally{await server.close();}
+});
