@@ -113,6 +113,8 @@ export function createTradeSalesRouter(options: { service?: SalesService; author
     return { context:{...binding, callerId:context.callerId, dialPrefix:context.dialPrefix ?? "", answeredAt:context.answeredAt, endedAt:context.endedAt} };
   }));
 
+  router.get("/funnel-events", handle(200, (sales, req) => sales.admin.funnelEvents({ ...(query(req, "from") ? { from: query(req, "from") } : {}), ...(query(req, "to") ? { to: query(req, "to") } : {}) })));
+  router.get("/costs", handle(200, (sales, req) => sales.admin.costs({ ...(query(req, "from") ? { from: query(req, "from") } : {}), ...(query(req, "to") ? { to: query(req, "to") } : {}) })));
   router.get("/metrics", handle(200, (sales, req) => sales.admin.metrics({ ...(query(req, "from") ? { from: query(req, "from") } : {}), ...(query(req, "to") ? { to: query(req, "to") } : {}) })));
   router.get("/stops", handle(200, sales => sales.admin.stops()));
   router.post("/stops", handle(201, (sales, req, actor) => sales.admin.raiseStop(req.body, actor)));

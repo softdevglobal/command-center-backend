@@ -65,6 +65,8 @@ export type SalesConfig = {
    * register still stops the call either way.
    */
   dncrRequired: boolean;
+  /** Off until the approved price catalogue is published. While off, no price is given on a call. */
+  quotesEnabled: boolean;
   /**
    * The release hold. On unless AI_SALES_RELEASE_HOLD=false AND AI_SALES_RELEASE_AUTH_REF names the owner's written
    * release authorisation. While on, no call is approved or dialled and no live message is sent, whatever anyNumber says.
@@ -175,6 +177,7 @@ export function salesConfig(env: Env = process.env): SalesConfig {
     maxCallsPerLeadPerDay: positiveInt(env.AI_SALES_MAX_CALLS_PER_LEAD_PER_DAY, 1, 5),
     dncrMaxAgeDays: positiveInt(env.AI_SALES_DNCR_MAX_AGE_DAYS, 30, 365),
     dncrRequired: env.AI_SALES_DNCR_CHECK_REQUIRED !== "false",
+    quotesEnabled: env.AI_SALES_QUOTES_ENABLED === "true",
     releaseHold: !(env.AI_SALES_RELEASE_HOLD === "false" && Boolean(plainLine(env.AI_SALES_RELEASE_AUTH_REF))),
     releaseAuthRef: plainLine(env.AI_SALES_RELEASE_AUTH_REF),
     recordingMode: env.AI_SALES_RECORDING_MODE === "on" && Boolean(plainLine(env.AI_SALES_RECORDING_APPROVAL_REF)) ? "on" : "off",

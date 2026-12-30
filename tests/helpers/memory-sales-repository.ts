@@ -98,6 +98,20 @@ export function createMemorySalesRepository(clock: () => Date = () => new Date()
     },
 
     async insertStageEvent(event) { if (stageEvents.some(other => other.dedupeKey === event.dedupeKey)) return false; stageEvents.push(copy(event)); return true; },
+    async countOptOuts(tenantId, from, to) { return audit.filter(entry => entry.tenantId === tenantId && entry.action === "contact.suppressed" && entry.detail.reason === "opt_out" && entry.createdAt >= from && entry.createdAt < to).length; },
+    async listAllActions(tenantId, from, to) { return copy([...actions.values()].filter(action => action.tenantId === tenantId && action.createdAt >= from && action.createdAt < to).sort((a, b) => a.createdAt.localeCompare(b.createdAt))); },
+    async listFunnelSignals(tenantId, from, to, limit) {
+      const pick = <T extends { tenantId: string; leadId: string | null }>(rows: T[], at: (row: T) => string) => rows
+        .filter(row => row.tenantId === tenantId && row.leadId !== null && at(row) >= from && at(row) < to)
+        .sort((a, b) => at(a).localeCompare(at(b))).slice(0, limit);
+      return {
+        outcomes: pick(outcomes, row => row.createdAt).map(row => ({ id: row.id, leadId: row.leadId, at: row.createdAt, outcome: row.outcome })),
+        demosCompleted: pick([...demoEvents.values()].filter(row => row.type === "demo.task_completed" && row.status === "processed"), row => row.occurredAt).map(row => ({ id: row.eventId, leadId: row.leadId!, at: row.occurredAt })),
+        callsApproved: pick(audit.filter(row => row.action === "call_plan.approved"), row => row.createdAt).map(row => ({ id: row.id, leadId: row.leadId!, at: row.createdAt })),
+        linksSent: pick(audit.filter(row => row.action === "demo_link.sent"), row => row.createdAt).map(row => ({ id: row.id, leadId: row.leadId!, at: row.createdAt })),
+      };
+    },
+    async listStageEvents(tenantId, from, to, limit) { return copy(stageEvents.filter(event => event.tenantId === tenantId && event.createdAt >= from && event.createdAt < to).sort((a, b) => a.createdAt.localeCompare(b.createdAt)).slice(0, limit)); },
     async stageEventExists(dedupeKey) { return stageEvents.some(event => event.dedupeKey === dedupeKey); },
     async recentOutcomes(tenantId, leadId, limit) {
       return copy(outcomes.filter(outcome => outcome.tenantId === tenantId && outcome.leadId === leadId).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, limit));

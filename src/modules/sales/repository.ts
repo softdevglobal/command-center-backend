@@ -9,11 +9,14 @@ import type {
 } from "./types.js";
 
 /** Sales storage. The Supabase version is below; tests use an in-memory one with the same behaviour. */
+type FunnelSignal = { id: string; leadId: string; at: string };
+export type FunnelSignals = { outcomes: (FunnelSignal & { outcome: string })[]; demosCompleted: FunnelSignal[]; linksSent: FunnelSignal[]; callsApproved: FunnelSignal[] };
+
 export interface SalesRepository {
   /** False when the id already exists. */
   insertLead(lead: LeadRecord): Promise<boolean>;
   getLead(tenantId: string, id: string): Promise<LeadRecord | null>;
-  findLeadsByPhone(tenantId: string, phone: string): Promise<LeadRecord[]>;
+  findLeadsByPhone(tenantId: string, phone: string, limit?: number): Promise<LeadRecord[]>;
   listLeads(tenantId: string, query: { limit: number; after?: { createdAt: string; id: string }; stage?: SalesStage; offset?: number }): Promise<LeadRecord[]>;
   /** Applies the patch and raises the version only when the stored version matches. Null otherwise. */
   updateLead(tenantId: string, id: string, expectedVersion: number, patch: LeadPatch): Promise<LeadRecord | null>;
@@ -33,6 +36,14 @@ export interface SalesRepository {
 
   /** False when the dedupe key was already used. */
   insertStageEvent(event: StageEventRecord): Promise<boolean>;
+  /** Every action created in a period, oldest first, whatever its type or state. */
+  listAllActions(tenantId: string, from: string, to: string): Promise<ActionRecord[]>;
+  /** People who asked not to be contacted again. Wrong numbers and staff blocks are not counted. */
+  countOptOuts(tenantId: string, from: string, to: string): Promise<number>;
+  /** Records that show a funnel step without moving the lead's stage, oldest first, up to `limit` of each. */
+  listFunnelSignals(tenantId: string, from: string, to: string, limit: number): Promise<FunnelSignals>;
+  /** Stage moves in a period, oldest first. */
+  listStageEvents(tenantId: string, from: string, to: string, limit: number): Promise<StageEventRecord[]>;
   stageEventExists(dedupeKey: string): Promise<boolean>;
   /** False when the call already has an outcome. */
   insertOutcome(outcome: CallOutcomeRecord): Promise<boolean>;
@@ -243,9 +254,9 @@ export function createSupabaseSalesRepository(client: () => SupabaseClient = dat
       if (result.error) fail("read lead");
       return result.data ? toLead(result.data as Row) : null;
     },
-    async findLeadsByPhone(tenantId, phone) {
+    async findLeadsByPhone(tenantId, phone, limit = 2) {
       const result = await client().from("sales_pipeline_leads").select("*").eq("tenant_id", tenantId)
-        .eq("product", "trade").eq("phone", phone).is("deleted_at", null).limit(2);
+        .eq("product", "trade").eq("phone", phone).is("deleted_at", null).limit(limit);
       if (result.error) fail("find lead by phone");
       return (result.data ?? []).map(row => toLead(row as Row));
     },
@@ -353,6 +364,49 @@ export function createSupabaseSalesRepository(client: () => SupabaseClient = dat
       if (isUniqueViolation(result.error)) return false;
       if (result.error) fail("insert stage event");
       return true;
+    },
+    async listAllActions(tenantId, from, to) {
+      // Read in pages: a cut-off list would hide the newest results from the stop limits.
+      const all: ActionRecord[] = [];
+      for (let start = 0; ; start += 1000) {
+        const result = await client().from("sales_actions").select("*").eq("tenant_id", tenantId).gte("created_at", from).lt("created_at", to).order("created_at").order("action_id").range(start, start + 999);
+        if (result.error) fail("read actions");
+        const rows = (result.data ?? []) as Row[];
+        all.push(...rows.map(row => ({
+          actionId: str(row.action_id), tenantId: str(row.tenant_id), leadId: str(row.lead_id), type: str(row.type) as ActionRecord["type"],
+          state: str(row.state) as ActionRecord["state"], correlationId: str(row.correlation_id), code: strOrNull(row.code), createdAt: str(row.created_at), updatedAt: str(row.updated_at),
+        })));
+        if (rows.length < 1000) return all;
+      }
+    },
+    async countOptOuts(tenantId, from, to) {
+      const result = await client().from("sales_audit_events").select("*", { count: "exact", head: true }).eq("tenant_id", tenantId)
+        .eq("action", "contact.suppressed").eq("detail->>reason", "opt_out").gte("created_at", from).lt("created_at", to);
+      if (result.error) fail("count opt-outs");
+      return result.count ?? 0;
+    },
+    async listFunnelSignals(tenantId, from, to, limit) {
+      const read = async (table: string, id: string, at: string, apply: (query: any) => any) => {
+        const result = await apply(client().from(table).select("*").eq("tenant_id", tenantId).not("lead_id", "is", null).gte(at, from).lt(at, to)).order(at).limit(limit);
+        if (result.error) fail("read funnel signals");
+        return ((result.data ?? []) as Row[]).map(row => ({ id: str(row[id]), leadId: str(row.lead_id), at: str(row[at]), outcome: str(row.outcome) }));
+      };
+      const [outcomes, demosCompleted, linksSent, callsApproved] = await Promise.all([
+        read("sales_call_outcomes", "id", "created_at", q => q),
+        read("sales_demo_events", "event_id", "occurred_at", q => q.eq("type", "demo.task_completed").eq("status", "processed")),
+        read("sales_audit_events", "id", "created_at", q => q.eq("action", "demo_link.sent")),
+        read("sales_audit_events", "id", "created_at", q => q.eq("action", "call_plan.approved")),
+      ]);
+      return { outcomes, demosCompleted, linksSent, callsApproved };
+    },
+    async listStageEvents(tenantId, from, to, limit) {
+      const result = await client().from("sales_stage_events").select("*").eq("tenant_id", tenantId).gte("created_at", from).lt("created_at", to).order("created_at").limit(limit);
+      if (result.error) fail("read stage events");
+      return ((result.data ?? []) as Row[]).map(row => ({
+        id: str(row.id), tenantId: str(row.tenant_id), leadId: str(row.lead_id), fromStage: str(row.from_stage) as SalesStage,
+        toStage: str(row.to_stage) as SalesStage, actorType: str(row.actor_type) as StageEventRecord["actorType"],
+        actorId: str(row.actor_id), reason: str(row.reason), dedupeKey: str(row.dedupe_key), createdAt: str(row.created_at),
+      }));
     },
     async stageEventExists(dedupeKey) {
       const result = await client().from("sales_stage_events").select("id").eq("dedupe_key", dedupeKey).maybeSingle();

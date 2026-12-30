@@ -13,6 +13,9 @@ import { createMicrosoftCalendar, microsoftConfigFromEnv } from "./microsoft-cal
 import { createLiveMessageSender, messageSenderEnabled } from "./live-message-sender.js";
 import { createSupabaseSlotStore } from "./slot-store.js";
 import { salesConfig } from "./config.js";
+import { costSettings } from "./costs.js";
+import { createSupabaseCostStore } from "./cost-store.js";
+import { createSupabaseOfferStore } from "./offer-store.js";
 import { createSupabaseLeadMemoryStore } from "./lead-memory.js";
 import { zeptoReminderMailer } from "./reminder-mail.js";
 import { createSupabaseSalesRepository } from "./repository.js";
@@ -95,6 +98,9 @@ export const salesService = createSalesService({
       },
     }),
   },
+  // An offer reaches a call only after the server check (offer-check.ts). With none approved, every request goes to staff.
+  offers: createSupabaseOfferStore(),
+  costs: { store: createSupabaseCostStore(), settings: () => costSettings() },
   // Call memory is off unless AI_SALES_CALL_MEMORY=true. It is built from the saved call outcome; no model sees a transcript.
   ...(process.env.AI_SALES_CALL_MEMORY === "true" ? { memoryStore: createSupabaseLeadMemoryStore() } : {}),
   reminderMailer: zeptoReminderMailer,

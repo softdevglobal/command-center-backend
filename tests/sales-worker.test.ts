@@ -394,23 +394,19 @@ test("reminder emails are off by default, then go once per due task with no cont
   assert.equal(fx.mails.length, 2);
 });
 
-test("a callback the customer asked for may ring after calling hours, but a staff-planned call at that time may not", async () => {
+test("a callback follows calling hours like any other call", async () => {
   const fx = salesFixture();
   const original = await dialledCall(fx);
-  // Staff cannot approve a call for 7:30pm on a weekday: the pilot calling hours end at 5pm.
-  const other = await fx.createLead({ phone: "+61491570156" });
-  const staffPlan = await fx.service.admin.createPlan(other.id, { requestKey: randomUUID(), expectedLeadVersion: other.version, localDateTime: "2026-12-07T19:30", timezone: "Australia/Sydney", reason: "Evening call" }, STAFF);
-  await assert.rejects(fx.service.admin.approvePlan(other.id, staffPlan.callPlan.id, { expectedLeadVersion: other.version }, STAFF), (error: unknown) => (error as { code?: string }).code === "OUTSIDE_CALLING_WINDOW");
-
-  // The customer asked to be called back at 7:30pm, so that callback goes ahead.
   const scope = verifyScopeToken(original.scopeToken, fx.config().scopeSecret!, fx.now())!;
-  const saved = await fx.service.runTool("schedule_follow_up", scope, { expectedVersion: original.lead.version, localDateTime: "2026-12-07T19:30", reason: "Customer asked for a callback at 7:30pm", contactAgreed: true });
-  assert.equal(saved.status, "CONFIRMED");
-  fx.setClock("2026-12-07T08:30:00.000Z"); // 7:30pm in Sydney
+  const ask = (localDateTime: string) => fx.service.runTool("schedule_follow_up", scope, { expectedVersion: fx.state.leads.get(original.lead.id)!.version, localDateTime, reason: "Customer asked for a callback", contactAgreed: true });
+  // 7:30pm is after the pilot's 5pm close, so another time is asked for.
+  assert.equal((await ask("2026-12-07T19:30")).code, "OUTSIDE_CALLING_WINDOW");
+  assert.equal((await ask("2026-12-07T16:00")).status, "CONFIRMED");
+  // The worker only gets to it after closing: it does not ring, and staff are asked to arrange another time.
+  fx.setClock("2026-12-07T06:30:00.000Z"); // 5:30pm in Sydney
   await fx.service.worker.processDueTasks();
   const bridge = fakeBridge();
   await fx.service.worker.processDueCallPlans(bridge);
-  assert.equal(bridge.dials.length, 1);
-  assert.equal(bridge.dials[0]!.callType, "callback");
-  assert.equal(bridge.dials[0]!.dispatchBy, new Date(fx.now().getTime() + 120_000).toISOString(), "not cut short by the calling window");
+  assert.equal(bridge.dials.length, 0);
+  assert.ok([...fx.state.tasks.values()].some(task => task.type === "handover" && task.notes.includes("callback was not made")));
 });

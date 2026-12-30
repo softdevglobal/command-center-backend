@@ -271,7 +271,7 @@ export type MetricsFacts = {
   handoffs: Record<string, number>;
 };
 
-export const STOP_CODES = ["unauthorised_dial", "unauthorised_send", "wrong_billing", "tenant_leak", "misrepresented_feature", "unresolved_record_state"] as const;
+export const STOP_CODES = ["unauthorised_dial", "unauthorised_send", "wrong_billing", "tenant_leak", "misrepresented_feature", "unresolved_record_state", "opt_out_rate", "unknown_results", "over_budget"] as const;
 export type StopCode = (typeof STOP_CODES)[number];
 /** A stop condition. While one is open the Sales Agent stays paused and only a person can clear it. */
 export type StopRecord = {
