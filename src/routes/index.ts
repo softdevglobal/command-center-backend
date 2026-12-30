@@ -57,6 +57,7 @@ import aiAgentActivityRoutes from "./ai/ai-agent-activity.routes.js";
 import tradeSalesRoutes from "./sales/trade-sales.routes.js";
 import salesOffersAdminRoutes from "./sales/offers-admin.routes.js";
 import callScriptsRoutes from "./sales/call-scripts.routes.js";
+import salesTrainingRoutes from "./sales/training.routes.js";
 import salesDiscoveryConfigRoutes from "./sales/discovery-config.routes.js";
 import salesCoachingRoutes from "./sales/coaching.routes.js";
 import salesEventsRoutes, { demoEventsRoutes, provisionResolvedRoutes } from "./sales/sales-events.routes.js";
@@ -132,6 +133,7 @@ router.use("/agent-link", agentLinkRoutes);
 router.use("/super-agent", superAgentRoutes);
 router.use("/super-admin/sophie-mail", sophieMailRoutes);
 router.use("/super-admin/sales-call-scripts", callScriptsRoutes);
+router.use("/super-admin/sales-training", salesTrainingRoutes);
 router.use("/super-admin/sales-discovery", salesDiscoveryConfigRoutes);
 router.use("/bms-pink/ai/mcp", bmsPinkAiMcpRoutes);
 // Legacy voice-bridge MCP path; retain it while deployments migrate to bms_pink.

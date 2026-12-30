@@ -1,3 +1,4 @@
+import { createCallLessons } from "./training.js";
 import { createSupabasePlanFactsStore, currentFacts, SYDNEY_TODAY } from "../super-rag/facts.js";
 import { publishedPriceList } from "../super-rag/price-list.js";
 import { publishedFeatureFacts } from "../super-rag/feature-facts.js";
@@ -65,6 +66,7 @@ const salesRepository = createSupabaseSalesRepository();
 export const callScriptsService = createCallScriptsService({
   repository: createSupabaseCallScriptRepository(),
   rules: createSupabaseCallRuleRepository(),
+  lessons: createCallLessons(),
   availableRoutes: () => [...salesConfig().verifiedRoutes],
   tenantId: () => salesConfig().tenantId,
   enabled: () => process.env.SALES_CALL_SCRIPTS_ENABLED === "true",

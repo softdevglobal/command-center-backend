@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import type { CallLessons } from "./training.js";
 import { z } from "zod";
 import { CALL_SCRIPT_DEFAULTS } from "./call-script-defaults.js";
 import { CALL_TYPE_CONFIG, CALL_TYPES, isCallTypeRetired, type CallType } from "./call-types.js";
@@ -51,6 +53,8 @@ export type CallScriptsDeps = {
   rules?: CallRuleRepository;
   /** The demo screens the server has verified (AI_SALES_VERIFIED_ROUTES). The page can switch one off but never add one. */
   availableRoutes?: () => readonly string[];
+  /** Approved coaching lessons (Training Centre). Absent means calls get none. */
+  lessons?: CallLessons;
 };
 
 /** How long a call's dispatch waits for its script before using the built-in wording. Override with SALES_CALL_SCRIPTS_DISPATCH_TIMEOUT_MS. */
@@ -70,6 +74,8 @@ const sameVersions = (a: ScriptVersions, b: ScriptVersions) => {
   const entries = (value: ScriptVersions) => Object.entries(value).sort(([x], [y]) => x.localeCompare(y)).map(([key, version]) => `${key}=${version}`).join(",");
   return entries(a) === entries(b);
 };
+const pinnedLessons = (versions: ScriptVersions) => Object.entries(versions)
+  .flatMap(([key, version]) => key.startsWith("lesson:") && version ? [{ lessonId: key.slice(7), version }] : []);
 /** A rule that actually changes something: edited text or an edited screen list. Null text and data mean "built-in". */
 const isEdited = (row: RuleRecord) => row.text !== null || (row.data?.length ?? 0) > 0;
 
@@ -338,10 +344,14 @@ export function createCallScriptsService(deps: CallScriptsDeps) {
       let expired = false;
       const work = (async () => {
         const tenantId = tenant();
-        const [rows, ruleRows] = await Promise.all([repo.getPublished(tenantId, [input.callType, SHARED_KEY]), deps.rules ? deps.rules.getPublished(tenantId) : Promise.resolve([] as RuleRecord[])]);
+        // A lesson lookup that fails must never take the published scripts and rules with it.
+        const lessonLookup = deps.lessons?.enabled()
+          ? deps.lessons.active(tenantId).catch(() => { console.warn("[call-scripts] Could not read the approved lessons, so this call gets none"); return []; })
+          : Promise.resolve([]);
+        const [rows, ruleRows, lessons] = await Promise.all([repo.getPublished(tenantId, [input.callType, SHARED_KEY]), deps.rules ? deps.rules.getPublished(tenantId) : Promise.resolve([] as RuleRecord[]), lessonLookup]);
         const built = buildDialScript(rows, input.callType, { returning: input.returning });
         // Edited rules travel with the call too, so the call's setup reads exactly the rule versions that were live when it was dialled.
-        const first = { script: built.script, versions: { ...built.versions, ...Object.fromEntries(ruleRows.filter(isEdited).map(row => [ruleVersionKey(row.ruleKey), row.version])) } as ScriptVersions };
+        const first = { script: built.script, versions: { ...built.versions, ...Object.fromEntries(ruleRows.filter(isEdited).map(row => [ruleVersionKey(row.ruleKey), row.version])), ...Object.fromEntries(lessons.map(item => [`lesson:${item.lessonId}`, item.version])) } as ScriptVersions };
         if (!Object.keys(first.versions).length) return { script: null, versions: {} } as { script: DialScript | null; versions: ScriptVersions };
         const stored: ScriptUse = await repo.recordUse(tenantId, input.planId, first.versions);
         if (expired) { await repo.markApplied(tenantId, input.planId, false).catch(() => undefined); return null; }
@@ -368,7 +378,14 @@ export function createCallScriptsService(deps: CallScriptsDeps) {
       const ruleVersions = Object.fromEntries(Object.entries(use.versions).filter(([key]) => key.startsWith("rule:")).map(([key, version]) => [key.slice(5), version])) as Partial<Record<RuleKey, number>>;
       const [rows, ruleRows] = await Promise.all([repo.getVersions(tenantId, use.versions), deps.rules && Object.keys(ruleVersions).length ? deps.rules.getVersions(tenantId, ruleVersions) : Promise.resolve([] as RuleRecord[])]);
       const own = rows.find(row => CALL_TYPES.includes(row.callType as CallType));
-      return buildInstructionScript(own, rows.find(row => row.callType === SHARED_KEY), ruleRows);
+      const script = buildInstructionScript(own, rows.find(row => row.callType === SHARED_KEY), ruleRows);
+      const pinned = deps.lessons?.enabled() ? pinnedLessons(use.versions) : [];
+      if (!pinned.length) return script;
+      const lessons = await deps.lessons!.texts(tenantId, pinned).catch(() => { console.warn("[call-scripts] Could not read the approved lessons, so this call gets none"); return [] as string[]; });
+      if (!lessons.length) return script;
+      const instructionVersion = createHash("sha256").update(JSON.stringify(lessons)).digest("hex").slice(0, 16);
+      console.log("[call-scripts] Lessons given to this call", { planId, instructionVersion, count: lessons.length });
+      return { ...(script ?? { version: 0 }), lessons };
     },
 
     async markApplied(tenantId: string, planId: string, applied: boolean) {

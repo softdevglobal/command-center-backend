@@ -160,9 +160,11 @@ export type InstructionScript = {
   /** Published protected rule texts by rule key, and the demo screens. Only edited ones are present; the rest use the built-in text. */
   rules?: Record<string, string>;
   demoRoutes?: RuleRoute[];
+  /** Approved coaching lessons (Training Centre). Guidance only. */
+  lessons?: string[];
 };
 /** call type (or _shared) to the version used, and "rule:<key>" to the version of a protected rule */
-export type ScriptVersions = Partial<Record<ScriptKey | RuleVersionKey, number>>;
+export type ScriptVersions = Partial<Record<ScriptKey | RuleVersionKey | `lesson:${string}`, number>>;
 
 const custom = (row: ScriptRecord | undefined): row is ScriptRecord => Boolean(row && row.useCustom);
 
