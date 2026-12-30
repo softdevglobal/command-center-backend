@@ -54,7 +54,7 @@ test("an accepted email is ok, escaped in the html, and a repeated key sends onc
 test("an accepted text goes to the normalised number", async () => {
   const { live, sentSms } = sender();
   assert.deepEqual(await live.send({ channel: "sms", to: "0412 345 678", text: "Your demo link", key: "demo_link:c2:sms" }), { ok: true });
-  assert.deepEqual(sentSms, [{ recipient: "+61412345678", message: "Your demo link" }]);
+  assert.deepEqual(sentSms, [{ recipient: "+61412345678", message: "Your demo link", idempotencyKey: "demo_link:c2:sms" }]);
 });
 
 test("while the release hold is on, nothing is sent to anyone", async () => {
@@ -233,4 +233,17 @@ test("a demo link carries the route only when that route is verified, and never 
   assert.equal(new URL((await linkFor(undefined, ["inbox_overload"])).url!).searchParams.get("r"), null);
   // Anything that is not one of the ten route ids is refused before a link is made.
   assert.equal((await linkFor("../../etc", ["inbox_overload"])).result.code, "INVALID_ARGUMENTS");
+});
+
+test("an unconfirmed text is asked about again with the same key, so it is never sent twice", async () => {
+  const keys: (string | undefined)[] = [];
+  const flaky = sender({}, { sms: async input => { keys.push((input as { idempotencyKey?: string }).idempotencyKey); if (keys.length === 1) throw new Error("socket hang up"); return {}; } });
+  assert.deepEqual(await flaky.live.send({ channel: "sms", to: "+61412345678", text: "hi", key: "demo_link:c9:sms" }), { ok: true });
+  assert.deepEqual(keys, ["demo_link:c9:sms", "demo_link:c9:sms"]);
+  for (const status of [409, 503]) {
+    let tries = 0;
+    const down = sender({}, { sms: async () => { tries++; throw new SmsServiceError(502, "TextBee send failed", status); } });
+    assert.deepEqual(await down.live.send({ channel: "sms", to: "+61412345678", text: "hi", key: `s${status}` }), { ok: false, code: "UNKNOWN" });
+    assert.equal(tries, 2);
+  }
 });

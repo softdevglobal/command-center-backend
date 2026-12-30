@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import express from "express";
 import { createSalesEventsRouter, signSalesEvent } from "../src/routes/sales/sales-events.routes.js";
-import { listen, salesFixture, STAFF } from "./helpers/sales-fixture.js";
+import { approvedPlan, listen, salesFixture, STAFF, TENANT } from "./helpers/sales-fixture.js";
 
 async function events(fx = salesFixture()) {
   const app = express();
@@ -121,4 +121,54 @@ test("once a business's events reach a lead, its earlier unmatched events are se
     assert.equal(fx.state.audit.filter(item => item.action === "product_event.superseded").length, 2);
     assert.deepEqual((await fx.service.admin.unmatchedEvents()).events.map(item => item.eventId), ["evt_other_business"]);
   } finally { await close(); }
+});
+
+test("a late earlier event is held for staff once, and the lead keeps its stage", async () => {
+  const { fx, send, close } = await events();
+  try {
+    const lead = await fx.createLead();
+    await send(event("evt_paid_first", "subscription.paid", lead.id));
+    for (let attempt = 0; attempt < 2; attempt++) await send(event("evt_trial_after", "trial.started", lead.id));
+    assert.equal(fx.state.leads.get(lead.id)!.stage, "paid");
+    const held = (await fx.service.admin.dueTasks()).tasks.filter(task => task.notes.includes("late account update"));
+    assert.equal(held.length, 1);
+    assert.match(held[0]!.notes, /trial\.started .* already at paid/);
+  } finally { await close(); }
+});
+
+test("a step the lead already went through is not held", async () => {
+  const { fx, send, close } = await events();
+  try {
+    const lead = await fx.createLead();
+    await send(event("evt_trial_first", "trial.started", lead.id));
+    await send(event("evt_paid_next", "subscription.paid", lead.id));
+    await send(event("evt_trial_again", "trial.started", lead.id));
+    await send(event("evt_paid_again", "subscription.paid", lead.id));
+    assert.equal((await fx.service.admin.dueTasks()).tasks.filter(task => task.notes.includes("late account update")).length, 0);
+    const { events: moves, truncated } = await fx.service.admin.funnelEvents({});
+    assert.deepEqual(moves.map(move => move.stage), ["trial", "paid"]);
+    assert.deepEqual(Object.keys(moves[0]!), ["event_id", "stage", "tenant_id", "lead_id", "timestamp"]);
+    assert.equal(truncated, false);
+  } finally { await close(); }
+});
+
+test("funnel events include a lead reached, a demo link sent and a demo completed, but not a voicemail", async () => {
+  const fx = salesFixture();
+  const lead = await fx.createLead();
+  const at = fx.now().toISOString();
+  const outcome = { tenantId: TENANT, leadId: lead.id, planId: null, summary: "", objections: [], sentiment: null, nextStep: "", createdAt: at };
+  await fx.repository.insertOutcome({ ...outcome, id: "outcome-1", callId: "call-1", outcome: "interested" } as never);
+  await fx.repository.insertOutcome({ ...outcome, id: "outcome-2", callId: "call-2", outcome: "voicemail" } as never);
+  await fx.repository.insertAudit({ tenantId: TENANT, leadId: lead.id, actorType: "ai", actorId: "sales-call:call-1", action: "demo_link.sent", detail: {}, createdAt: at });
+  await fx.repository.insertDemoEvent({ eventId: "demo-done-1", tenantId: TENANT, leadId: lead.id, linkId: null, type: "demo.task_completed", task: null, device: null, status: "processed", code: null, occurredAt: at, receivedAt: at });
+  const { events: found } = await fx.service.admin.funnelEvents({});
+  assert.deepEqual(found.map(item => item.stage).sort(), ["demo_completed", "demo_offered", "reached"]);
+  assert.ok(found.every(item => item.lead_id === lead.id && item.tenant_id === TENANT && item.event_id));
+});
+
+test("a lead whose call was approved is eligible", async () => {
+  const fx = salesFixture();
+  const { lead } = await approvedPlan(fx);
+  const { events: found } = await fx.service.admin.funnelEvents({});
+  assert.deepEqual(found.map(item => [item.stage, item.lead_id]), [["eligible", lead.id]]);
 });
