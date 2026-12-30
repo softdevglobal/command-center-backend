@@ -58,6 +58,7 @@ import tradeSalesRoutes from "./sales/trade-sales.routes.js";
 import salesOffersAdminRoutes from "./sales/offers-admin.routes.js";
 import callScriptsRoutes from "./sales/call-scripts.routes.js";
 import salesDiscoveryConfigRoutes from "./sales/discovery-config.routes.js";
+import salesCoachingRoutes from "./sales/coaching.routes.js";
 import salesEventsRoutes, { demoEventsRoutes, provisionResolvedRoutes } from "./sales/sales-events.routes.js";
 import salesTradeMcpRoutes from "./ai/sales-trade-mcp.routes.js";
 import agentLinkRoutes from "./agent-link.routes.js";
@@ -121,6 +122,7 @@ router.use("/ai/openai/live", openAiLiveRoutes);
 router.use("/ai/agent-activity", aiAgentActivityRoutes);
 // Trade Sales Agent and Super Agent (docs/sales-agent-steps/trade-sales-and-super-agent.md). All off by default.
 router.use("/sales/trade/offers", salesOffersAdminRoutes);
+router.use("/sales/trade/coaching", salesCoachingRoutes);
 router.use("/sales/trade", tradeSalesRoutes);
 router.use("/sales/events", salesEventsRoutes);
 router.use("/sales/demo-events", demoEventsRoutes);
