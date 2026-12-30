@@ -154,6 +154,14 @@ export type AuditRecord = {
   createdAt: string;
 };
 
+/** A public holiday added from the Sales tab. An empty state means it applies nationally. */
+export type HolidayRecord = { date: string; state: string; name: string; createdBy: string; createdAt: string };
+export type ConsentPurpose = "requested" | "marketing";
+/** What a person agreed to, per channel and purpose, with when and how. */
+export type ConsentRecord = {
+  tenantId: string; leadId: string; channel: ContactChannel; purpose: ConsentPurpose;
+  status: "granted" | "withdrawn"; source: string; evidence: string; recordedAt: string;
+};
 export type SettingsRecord = { paused: boolean; updatedBy: string; updatedAt: string };
 
 export type ContactChannel = "call" | "sms" | "email";
@@ -263,7 +271,7 @@ export type MetricsFacts = {
   handoffs: Record<string, number>;
 };
 
-export const STOP_CODES = ["unauthorised_dial", "unauthorised_send", "wrong_billing", "tenant_leak", "misrepresented_feature", "unresolved_record_state"] as const;
+export const STOP_CODES = ["unauthorised_dial", "unauthorised_send", "wrong_billing", "tenant_leak", "misrepresented_feature", "unresolved_record_state", "opt_out_rate", "unknown_results", "over_budget"] as const;
 export type StopCode = (typeof STOP_CODES)[number];
 /** A stop condition. While one is open the Sales Agent stays paused and only a person can clear it. */
 export type StopRecord = {

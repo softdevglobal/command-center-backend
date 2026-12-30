@@ -1,7 +1,7 @@
 import type { SalesRepository } from "../../src/modules/sales/repository.js";
 import type { SalesStage } from "../../src/modules/sales/stages.js";
 import type {
-  ActionRecord, AuditRecord, HandoffRecord, MetricsFacts, SignoffRecord, StopRecord, CallOutcomeRecord, CallPlanRecord, DemoEventRecord, DemoLinkRecord, DncrCheckRecord, InboxEventRecord, LeadRecord, PermissionStatus, StageEventRecord, TaskRecord,
+  ActionRecord, AuditRecord, HandoffRecord, MetricsFacts, SignoffRecord, StopRecord, CallOutcomeRecord, CallPlanRecord, DemoEventRecord, DemoLinkRecord, DncrCheckRecord, InboxEventRecord, LeadRecord, ConsentRecord, HolidayRecord, PermissionStatus, StageEventRecord, TaskRecord,
 } from "../../src/modules/sales/types.js";
 
 /** In-memory SalesRepository with the same rules as the SQL: versions, dedupe keys, one open plan, leases. */
@@ -25,10 +25,20 @@ export function createMemorySalesRepository(clock: () => Date = () => new Date()
   const audit: (AuditRecord & { id: string })[] = [];
   let settings = { paused: false, updatedBy: "system", updatedAt: "" };
   let auditId = 0;
+  const holidays = new Map<string, HolidayRecord>();
+  const consents = new Map<string, ConsentRecord>();
+  const holidayYears = new Set<number>();
   const copy = <T>(value: T): T => structuredClone(value);
   const OPEN = ["PENDING_REVIEW", "APPROVED", "DIAL_REQUESTED"];
 
   const repository: SalesRepository = {
+    async saveConsent(consent) { consents.set(`${consent.leadId}:${consent.channel}:${consent.purpose}`, copy(consent)); },
+    async listConsents(tenantId, leadId) { return copy([...consents.values()].filter(item => item.tenantId === tenantId && item.leadId === leadId)); },
+    async listHolidays() { return copy([...holidays.values()].sort((a, b) => a.date.localeCompare(b.date) || a.state.localeCompare(b.state))); },
+    async listHolidayYears() { return [...holidayYears].sort((a, b) => a - b); },
+    async saveHoliday(holiday) { holidays.set(`${holiday.date}:${holiday.state}`, copy(holiday)); },
+    async deleteHoliday(date, state) { holidays.delete(`${date}:${state}`); },
+    async setHolidayYear(year, confirmed) { if (confirmed) holidayYears.add(year); else holidayYears.delete(year); },
     async insertLead(lead) { if (leads.has(lead.id)) return false; leads.set(lead.id, copy(lead)); return true; },
     async getLead(tenantId, id) { const lead = leads.get(id); return lead && lead.tenantId === tenantId ? copy(lead) : null; },
     async findLeadsByPhone(tenantId, phone) { return copy([...leads.values()].filter(lead => lead.tenantId === tenantId && lead.phone === phone && !lead.deletedAt).slice(0, 2)); },
@@ -88,6 +98,20 @@ export function createMemorySalesRepository(clock: () => Date = () => new Date()
     },
 
     async insertStageEvent(event) { if (stageEvents.some(other => other.dedupeKey === event.dedupeKey)) return false; stageEvents.push(copy(event)); return true; },
+    async countOptOuts(tenantId, from, to) { return audit.filter(entry => entry.tenantId === tenantId && entry.action === "contact.suppressed" && entry.detail.reason === "opt_out" && entry.createdAt >= from && entry.createdAt < to).length; },
+    async listAllActions(tenantId, from, to) { return copy([...actions.values()].filter(action => action.tenantId === tenantId && action.createdAt >= from && action.createdAt < to).sort((a, b) => a.createdAt.localeCompare(b.createdAt))); },
+    async listFunnelSignals(tenantId, from, to, limit) {
+      const pick = <T extends { tenantId: string; leadId: string | null }>(rows: T[], at: (row: T) => string) => rows
+        .filter(row => row.tenantId === tenantId && row.leadId !== null && at(row) >= from && at(row) < to)
+        .sort((a, b) => at(a).localeCompare(at(b))).slice(0, limit);
+      return {
+        outcomes: pick(outcomes, row => row.createdAt).map(row => ({ id: row.id, leadId: row.leadId, at: row.createdAt, outcome: row.outcome })),
+        demosCompleted: pick([...demoEvents.values()].filter(row => row.type === "demo.task_completed" && row.status === "processed"), row => row.occurredAt).map(row => ({ id: row.eventId, leadId: row.leadId!, at: row.occurredAt })),
+        callsApproved: pick(audit.filter(row => row.action === "call_plan.approved"), row => row.createdAt).map(row => ({ id: row.id, leadId: row.leadId!, at: row.createdAt })),
+        linksSent: pick(audit.filter(row => row.action === "demo_link.sent"), row => row.createdAt).map(row => ({ id: row.id, leadId: row.leadId!, at: row.createdAt })),
+      };
+    },
+    async listStageEvents(tenantId, from, to, limit) { return copy(stageEvents.filter(event => event.tenantId === tenantId && event.createdAt >= from && event.createdAt < to).sort((a, b) => a.createdAt.localeCompare(b.createdAt)).slice(0, limit)); },
     async stageEventExists(dedupeKey) { return stageEvents.some(event => event.dedupeKey === dedupeKey); },
     async recentOutcomes(tenantId, leadId, limit) {
       return copy(outcomes.filter(outcome => outcome.tenantId === tenantId && outcome.leadId === leadId).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, limit));

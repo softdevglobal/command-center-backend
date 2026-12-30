@@ -48,6 +48,9 @@ test("without a campaign profile the worker dials no new campaign call", async (
   const result = await fx.service.worker.processDueCallPlans(bridge);
   assert.equal(result.dialled, 0);
   assert.equal(bridge.dials.length, 0);
+  const plan = [...fx.state.plans.values()][0]!;
+  assert.equal(plan.state, "APPROVED");
+  assert.equal(plan.leaseUntil, null);
 });
 
 test("a new plan cannot use the retired qualification call type, and the qualify stage defaults to booking a demo", async () => {

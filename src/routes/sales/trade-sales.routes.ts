@@ -4,6 +4,7 @@ import { Router, type Request, type Response } from "express";
 import { salesConfig, type SalesConfig } from "../../modules/sales/config.js";
 import { SalesError } from "../../modules/sales/errors.js";
 import { authorizeTradeSuperAdmin, type TradeSalesAuthorizer } from "../../modules/sales/trade-auth.js";
+import { getLeadBrief, saveLeadBrief } from "../../modules/sales/lead-brief.js";
 import type { DemoSlotsAdmin } from "../../modules/sales/demo-slots-admin.js";
 import type { SalesService } from "../../modules/sales/service.js";
 import type { Actor } from "../../modules/sales/types.js";
@@ -47,6 +48,11 @@ export function createTradeSalesRouter(options: { service?: SalesService; author
     };
   const param = (req: Request, name: string) => String(req.params[name] ?? "");
   const query = (req: Request, name: string) => (typeof req.query[name] === "string" ? req.query[name] as string : undefined);
+  const tenantId = () => {
+    const id = (options.config ?? salesConfig)().tenantId;
+    if (!id) throw new SalesError(503, "NOT_CONFIGURED", "Trade Sales is not configured on this Command Center.");
+    return id;
+  };
 
   router.get("/demo-slots", handleSlots(200, slots => slots.list()));
   router.post("/demo-slots", handleSlots(201, (slots, req, actor) => slots.create(req.body, actor)));
@@ -63,6 +69,14 @@ export function createTradeSalesRouter(options: { service?: SalesService; author
   });
   router.patch("/leads/:id", handle(200, (sales, req, actor) => sales.admin.updateLead(param(req, "id"), req.body, actor)));
   router.delete("/leads/:id", handle(200, (sales, req, actor) => sales.admin.deleteLead(param(req, "id"), req.body ?? {}, actor)));
+  router.get("/leads/:id/brief", handle(200, (sales, req) => {
+    void sales;
+    return getLeadBrief(tenantId(), param(req, "id"));
+  }));
+  router.put("/leads/:id/brief", handle(200, (sales, req, actor) => {
+    void sales;
+    return saveLeadBrief(tenantId(), param(req, "id"), req.body, actor.id);
+  }));
   router.get("/leads/:id/timeline", handle(200, (sales, req) => sales.admin.timeline(param(req, "id"))));
 
   router.get("/leads/:id/call-plans", handle(200, (sales, req) => sales.admin.listPlans(param(req, "id"))));
@@ -113,6 +127,8 @@ export function createTradeSalesRouter(options: { service?: SalesService; author
     return { context:{...binding, callerId:context.callerId, dialPrefix:context.dialPrefix ?? "", answeredAt:context.answeredAt, endedAt:context.endedAt} };
   }));
 
+  router.get("/funnel-events", handle(200, (sales, req) => sales.admin.funnelEvents({ ...(query(req, "from") ? { from: query(req, "from") } : {}), ...(query(req, "to") ? { to: query(req, "to") } : {}) })));
+  router.get("/costs", handle(200, (sales, req) => sales.admin.costs({ ...(query(req, "from") ? { from: query(req, "from") } : {}), ...(query(req, "to") ? { to: query(req, "to") } : {}) })));
   router.get("/metrics", handle(200, (sales, req) => sales.admin.metrics({ ...(query(req, "from") ? { from: query(req, "from") } : {}), ...(query(req, "to") ? { to: query(req, "to") } : {}) })));
   router.get("/stops", handle(200, sales => sales.admin.stops()));
   router.post("/stops", handle(201, (sales, req, actor) => sales.admin.raiseStop(req.body, actor)));
@@ -122,6 +138,13 @@ export function createTradeSalesRouter(options: { service?: SalesService; author
   router.get("/pipeline", handle(200, (sales, req) => sales.admin.pipeline(req.query)));
   router.get("/settings", handle(200, sales => sales.admin.settings()));
   router.post("/settings/pause", handle(200, (sales, req, actor) => sales.admin.setPaused(req.body, actor)));
+  router.get("/holidays", handle(200, sales => sales.admin.holidays()));
+  router.post("/holidays", handle(201, (sales, req, actor) => sales.admin.addHoliday(req.body, actor)));
+  router.post("/holidays/remove", handle(200, (sales, req, actor) => sales.admin.removeHoliday(req.body, actor)));
+  router.post("/holidays/years", handle(200, (sales, req, actor) => sales.admin.setHolidayYear(req.body, actor)));
+  router.get("/leads/:id/consents", handle(200, (sales, req) => sales.admin.consents(param(req, "id"))));
+  router.post("/leads/:id/consents", handle(201, (sales, req, actor) => sales.admin.recordConsent(param(req, "id"), req.body, actor)));
+  router.get("/exceptions", handle(200, sales => sales.admin.exceptions()));
   router.get("/tasks", handle(200, sales => sales.admin.dueTasks()));
   router.post("/tasks/:taskId/done", handle(200, (sales, req, actor) => sales.admin.completeTask(param(req, "taskId"), actor)));
   router.get("/events/unmatched", handle(200, sales => sales.admin.unmatchedEvents()));

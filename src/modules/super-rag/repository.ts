@@ -7,6 +7,9 @@ export type KnowledgeEntry = {
   product: string;
   title: string;
   content: string;
+  source: string;
+  owner: string;
+  expiresAt: string | null;
   published: boolean;
   updatedAt: string;
 };
@@ -70,10 +73,14 @@ export function createSupabaseSuperRagRepository(client: () => SupabaseClient = 
   return {
     async getEntry(id) {
       const result = await client().from("sophie_business_knowledge")
-        .select("id,scope,product,title,content,published,updated_at").eq("id", id).maybeSingle();
+        .select("id,scope,product,title,content,fact_source,fact_owner,fact_expires_at,published,updated_at").eq("id", id).maybeSingle();
       if (result.error) throw new Error("Could not read the knowledge entry.");
-      const row = result.data as { id: string; scope: string; product: string; title: string; content: string; published: boolean; updated_at: string } | null;
-      return row ? { id: row.id, scope: row.scope, product: row.product, title: row.title, content: row.content, published: row.published, updatedAt: row.updated_at } : null;
+      const row = result.data as { id: string; scope: string; product: string; title: string; content: string; fact_source: string; fact_owner: string; fact_expires_at: string | null; published: boolean; updated_at: string } | null;
+      return row ? {
+        id: row.id, scope: row.scope, product: row.product, title: row.title, content: row.content,
+        source: row.fact_source, owner: row.fact_owner, expiresAt: row.fact_expires_at,
+        published: row.published, updatedAt: row.updated_at,
+      } : null;
     },
     async listPublishedBmsProsIds() {
       const result = await client().from("sophie_business_knowledge").select("id").eq("published", true).eq("scope", "bms_pros").limit(1000);
@@ -141,6 +148,7 @@ export function createSupabaseSuperRagRepository(client: () => SupabaseClient = 
     async listTopicTitles(input) {
       const result = await client().from("sophie_business_knowledge").select("title")
         .eq("published", true).eq("scope", "bms_pros").in("product", ["all", input.product])
+        .or(`fact_expires_at.is.null,fact_expires_at.gte.${new Date().toISOString().slice(0, 10)}`)
         .order("updated_at", { ascending: false }).limit(input.limit);
       if (result.error) throw new Error("Could not list knowledge topics.");
       return ((result.data ?? []) as { title: string }[]).map(row => row.title);
@@ -148,6 +156,7 @@ export function createSupabaseSuperRagRepository(client: () => SupabaseClient = 
     async listPublishedEntries(input) {
       const result = await client().from("sophie_business_knowledge").select("title,content,product")
         .eq("published", true).eq("scope", "bms_pros").in("product", ["all", input.product])
+        .or(`fact_expires_at.is.null,fact_expires_at.gte.${new Date().toISOString().slice(0, 10)}`)
         .order("updated_at", { ascending: false }).limit(input.limit);
       if (result.error) throw new Error("Could not list knowledge entries.");
       const rows = (result.data ?? []) as { title: string; content: string; product: string }[];
@@ -158,6 +167,7 @@ export function createSupabaseSuperRagRepository(client: () => SupabaseClient = 
       const query = input.terms?.length ? input.terms.join(input.mode === "any" ? " or " : " ") : input.query;
       const result = await client().from("sophie_business_knowledge").select("id,title,content")
         .eq("published", true).eq("scope", "bms_pros").in("product", ["all", input.product])
+        .or(`fact_expires_at.is.null,fact_expires_at.gte.${new Date().toISOString().slice(0, 10)}`)
         .textSearch("search_document", query, { type: "websearch", config: "english" })
         .order("updated_at", { ascending: false }).limit(input.limit);
       if (result.error) throw new Error("Text search is unavailable.");

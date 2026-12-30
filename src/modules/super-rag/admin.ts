@@ -8,7 +8,8 @@ import { createSupabaseSuperRagRepository, type KnowledgeEntry, type SuperRagRep
 import { superRagSettings, type SuperRagSettings } from "./settings.js";
 
 export type KnowledgeVersion = {
-  id: string; knowledgeId: string; savedAt: string; versionUpdatedAt: string; title: string; content: string; published: boolean;
+  id: string; knowledgeId: string; savedAt: string; versionUpdatedAt: string; title: string; content: string;
+  source: string; owner: string; expiresAt: string | null; published: boolean;
 };
 
 export interface KnowledgeHistoryStore {
@@ -28,7 +29,8 @@ function database(): SupabaseClient {
 function toVersion(row: Record<string, unknown>): KnowledgeVersion {
   return {
     id: String(row.id), knowledgeId: String(row.knowledge_id), savedAt: String(row.saved_at), versionUpdatedAt: String(row.version_updated_at),
-    title: String(row.title), content: String(row.content), published: row.published === true,
+    title: String(row.title), content: String(row.content), source: String(row.fact_source ?? ""), owner: String(row.fact_owner ?? ""),
+    expiresAt: row.fact_expires_at == null ? null : String(row.fact_expires_at), published: row.published === true,
   };
 }
 
@@ -36,7 +38,9 @@ export function createSupabaseHistoryStore(client: () => SupabaseClient = databa
   return {
     async save(entry, updatedBy) {
       const result = await client().from("sophie_business_knowledge_versions").upsert({
-        knowledge_id: entry.id, version_updated_at: entry.updatedAt, title: entry.title, content: entry.content, published: entry.published, updated_by: updatedBy,
+        knowledge_id: entry.id, version_updated_at: entry.updatedAt, title: entry.title, content: entry.content,
+        fact_source: entry.source, fact_owner: entry.owner, fact_expires_at: entry.expiresAt,
+        published: entry.published, updated_by: updatedBy,
       }, { onConflict: "knowledge_id,version_updated_at", ignoreDuplicates: true });
       if (result.error) throw new Error("Could not save the previous version. Run scripts/add-super-rag-v2.sql.");
     },

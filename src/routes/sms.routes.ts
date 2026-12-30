@@ -1,6 +1,7 @@
 import { Router, type Request, type Response } from "express";
 
 import { getTextBeeConfig } from "../config/textbee.js";
+import { salesConfig } from "../modules/sales/config.js";
 import { attachSupabaseUser } from "../middleware/supabase-auth.middleware.js";
 import { emitSmsUpdated } from "../realtime/sms-events.js";
 import { sessionSummaryFromLocals } from "../services/auth/supabase-auth.service.js";
@@ -185,6 +186,18 @@ router.post("/textbee-webhook", async (req, res) => {
       threadId: result.thread.id,
       messageId: result.message.id,
     });
+
+    // A sales lead who replies has queued follow-ups cancelled; "stop" opts them out. A failure is answered with an
+    // error, so TextBee delivers the message again.
+    const event = bodyRecord(req.body)?.webhookEvent;
+    const sales = salesConfig();
+    if (sales.enabled && sales.tenantId && (event === undefined || event === "MESSAGE_RECEIVED")) {
+      const { salesService } = await import("../modules/sales/default.js");
+      await salesService.handleSmsReply({
+        sender: normalized.phone, message: normalized.message.slice(0, 2000), receivedAt: normalized.receivedAt,
+        idempotencyKey: valueToString(bodyRecord(req.body)?.idempotencyKey) ?? normalized.smsId ?? `${normalized.phone}:${normalized.receivedAt}`,
+      });
+    }
 
     res.status(201).json({ success: true, data: result });
   } catch (e) {

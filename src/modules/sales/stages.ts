@@ -54,3 +54,11 @@ export function decideStageMove(actor: StageActor, from: SalesStage, to: SalesSt
   if (reason.trim().length < 3) return { allowed: false, code: "REASON_REQUIRED", message: "Give a reason for the stage change." };
   return { allowed: true };
 }
+
+/** Whether a stage sits earlier in the sales order than the one the lead is at. */
+export const isEarlierStage = (stage: SalesStage, current: SalesStage): boolean => RANK[stage] < RANK[current];
+
+/** The names the funnel view uses (the funnel event format). "screen" and "lost" are not funnel steps. */
+export const FUNNEL_STAGE: Partial<Record<SalesStage, "qualified" | "demo_booked" | "trial" | "paid" | "active">> = {
+  qualify: "qualified", demo: "demo_booked", trial: "trial", paid: "paid", active: "active",
+};

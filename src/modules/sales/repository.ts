@@ -4,16 +4,19 @@ import { isCallType, isConversationStyle } from "./call-types.js";
 import type { SalesStage } from "./stages.js";
 import { CALL_SENTIMENTS, type CallSentiment } from "./types.js";
 import type {
-  ActionRecord, AuditRecord, HandoffRecord, MetricsFacts, SignoffArea, SignoffRecord, StopRecord, CallOutcomeRecord, CallPlanRecord, ContactChannel, DemoEventRecord, DemoLinkRecord, DemoLinkState, DncrCheckRecord, InboxEventRecord, LeadPatch, LeadRecord,
+  ActionRecord, AuditRecord, HandoffRecord, MetricsFacts, SignoffArea, SignoffRecord, StopRecord, CallOutcomeRecord, CallPlanRecord, ContactChannel, DemoEventRecord, DemoLinkRecord, DemoLinkState, ConsentRecord, DncrCheckRecord, HolidayRecord, InboxEventRecord, LeadPatch, LeadRecord,
   PermissionStatus, PlanPatch, PlanState, SettingsRecord, StageEventRecord, TaskPatch, TaskRecord, TaskStatus, Timeline,
 } from "./types.js";
 
 /** Sales storage. The Supabase version is below; tests use an in-memory one with the same behaviour. */
+type FunnelSignal = { id: string; leadId: string; at: string };
+export type FunnelSignals = { outcomes: (FunnelSignal & { outcome: string })[]; demosCompleted: FunnelSignal[]; linksSent: FunnelSignal[]; callsApproved: FunnelSignal[] };
+
 export interface SalesRepository {
   /** False when the id already exists. */
   insertLead(lead: LeadRecord): Promise<boolean>;
   getLead(tenantId: string, id: string): Promise<LeadRecord | null>;
-  findLeadsByPhone(tenantId: string, phone: string): Promise<LeadRecord[]>;
+  findLeadsByPhone(tenantId: string, phone: string, limit?: number): Promise<LeadRecord[]>;
   listLeads(tenantId: string, query: { limit: number; after?: { createdAt: string; id: string }; stage?: SalesStage; offset?: number }): Promise<LeadRecord[]>;
   /** Applies the patch and raises the version only when the stored version matches. Null otherwise. */
   updateLead(tenantId: string, id: string, expectedVersion: number, patch: LeadPatch): Promise<LeadRecord | null>;
@@ -33,6 +36,14 @@ export interface SalesRepository {
 
   /** False when the dedupe key was already used. */
   insertStageEvent(event: StageEventRecord): Promise<boolean>;
+  /** Every action created in a period, oldest first, whatever its type or state. */
+  listAllActions(tenantId: string, from: string, to: string): Promise<ActionRecord[]>;
+  /** People who asked not to be contacted again. Wrong numbers and staff blocks are not counted. */
+  countOptOuts(tenantId: string, from: string, to: string): Promise<number>;
+  /** Records that show a funnel step without moving the lead's stage, oldest first, up to `limit` of each. */
+  listFunnelSignals(tenantId: string, from: string, to: string, limit: number): Promise<FunnelSignals>;
+  /** Stage moves in a period, oldest first. */
+  listStageEvents(tenantId: string, from: string, to: string, limit: number): Promise<StageEventRecord[]>;
   stageEventExists(dedupeKey: string): Promise<boolean>;
   /** False when the call already has an outcome. */
   insertOutcome(outcome: CallOutcomeRecord): Promise<boolean>;
@@ -104,6 +115,16 @@ export interface SalesRepository {
 
   getSettings(): Promise<SettingsRecord>;
   setPaused(paused: boolean, actorId: string, at: string): Promise<SettingsRecord>;
+  /** One record per lead, channel and purpose: the latest answer. */
+  saveConsent(consent: ConsentRecord): Promise<void>;
+  listConsents(tenantId: string, leadId: string): Promise<ConsentRecord[]>;
+  /** Holidays added from the Sales tab, by date, and the years a person has confirmed. */
+  listHolidays(): Promise<HolidayRecord[]>;
+  listHolidayYears(): Promise<number[]>;
+  /** Adding the same date and state again keeps one row. */
+  saveHoliday(holiday: HolidayRecord): Promise<void>;
+  deleteHoliday(date: string, state: string): Promise<void>;
+  setHolidayYear(year: number, confirmed: boolean, actorId: string, at: string): Promise<void>;
 }
 
 type Row = Record<string, unknown>;
@@ -214,6 +235,9 @@ function demoLinkRow(row: Row): DemoLinkRecord {
   };
 }
 
+/** The holiday tables have not been created yet (scripts/add-sales-holidays.sql), so nothing can have been saved in them. */
+const tableMissing = (error: { code?: string }) => error.code === "42P01" || error.code === "PGRST205";
+
 export function createSupabaseSalesRepository(client: () => SupabaseClient = database): SalesRepository {
   return {
     async insertLead(lead) {
@@ -230,9 +254,9 @@ export function createSupabaseSalesRepository(client: () => SupabaseClient = dat
       if (result.error) fail("read lead");
       return result.data ? toLead(result.data as Row) : null;
     },
-    async findLeadsByPhone(tenantId, phone) {
+    async findLeadsByPhone(tenantId, phone, limit = 2) {
       const result = await client().from("sales_pipeline_leads").select("*").eq("tenant_id", tenantId)
-        .eq("product", "trade").eq("phone", phone).is("deleted_at", null).limit(2);
+        .eq("product", "trade").eq("phone", phone).is("deleted_at", null).limit(limit);
       if (result.error) fail("find lead by phone");
       return (result.data ?? []).map(row => toLead(row as Row));
     },
@@ -340,6 +364,49 @@ export function createSupabaseSalesRepository(client: () => SupabaseClient = dat
       if (isUniqueViolation(result.error)) return false;
       if (result.error) fail("insert stage event");
       return true;
+    },
+    async listAllActions(tenantId, from, to) {
+      // Read in pages: a cut-off list would hide the newest results from the stop limits.
+      const all: ActionRecord[] = [];
+      for (let start = 0; ; start += 1000) {
+        const result = await client().from("sales_actions").select("*").eq("tenant_id", tenantId).gte("created_at", from).lt("created_at", to).order("created_at").order("action_id").range(start, start + 999);
+        if (result.error) fail("read actions");
+        const rows = (result.data ?? []) as Row[];
+        all.push(...rows.map(row => ({
+          actionId: str(row.action_id), tenantId: str(row.tenant_id), leadId: str(row.lead_id), type: str(row.type) as ActionRecord["type"],
+          state: str(row.state) as ActionRecord["state"], correlationId: str(row.correlation_id), code: strOrNull(row.code), createdAt: str(row.created_at), updatedAt: str(row.updated_at),
+        })));
+        if (rows.length < 1000) return all;
+      }
+    },
+    async countOptOuts(tenantId, from, to) {
+      const result = await client().from("sales_audit_events").select("*", { count: "exact", head: true }).eq("tenant_id", tenantId)
+        .eq("action", "contact.suppressed").eq("detail->>reason", "opt_out").gte("created_at", from).lt("created_at", to);
+      if (result.error) fail("count opt-outs");
+      return result.count ?? 0;
+    },
+    async listFunnelSignals(tenantId, from, to, limit) {
+      const read = async (table: string, id: string, at: string, apply: (query: any) => any) => {
+        const result = await apply(client().from(table).select("*").eq("tenant_id", tenantId).not("lead_id", "is", null).gte(at, from).lt(at, to)).order(at).limit(limit);
+        if (result.error) fail("read funnel signals");
+        return ((result.data ?? []) as Row[]).map(row => ({ id: str(row[id]), leadId: str(row.lead_id), at: str(row[at]), outcome: str(row.outcome) }));
+      };
+      const [outcomes, demosCompleted, linksSent, callsApproved] = await Promise.all([
+        read("sales_call_outcomes", "id", "created_at", q => q),
+        read("sales_demo_events", "event_id", "occurred_at", q => q.eq("type", "demo.task_completed").eq("status", "processed")),
+        read("sales_audit_events", "id", "created_at", q => q.eq("action", "demo_link.sent")),
+        read("sales_audit_events", "id", "created_at", q => q.eq("action", "call_plan.approved")),
+      ]);
+      return { outcomes, demosCompleted, linksSent, callsApproved };
+    },
+    async listStageEvents(tenantId, from, to, limit) {
+      const result = await client().from("sales_stage_events").select("*").eq("tenant_id", tenantId).gte("created_at", from).lt("created_at", to).order("created_at").limit(limit);
+      if (result.error) fail("read stage events");
+      return ((result.data ?? []) as Row[]).map(row => ({
+        id: str(row.id), tenantId: str(row.tenant_id), leadId: str(row.lead_id), fromStage: str(row.from_stage) as SalesStage,
+        toStage: str(row.to_stage) as SalesStage, actorType: str(row.actor_type) as StageEventRecord["actorType"],
+        actorId: str(row.actor_id), reason: str(row.reason), dedupeKey: str(row.dedupe_key), createdAt: str(row.created_at),
+      }));
     },
     async stageEventExists(dedupeKey) {
       const result = await client().from("sales_stage_events").select("id").eq("dedupe_key", dedupeKey).maybeSingle();
@@ -682,6 +749,45 @@ export function createSupabaseSalesRepository(client: () => SupabaseClient = dat
       };
     },
 
+    async saveConsent(consent) {
+      const result = await client().from("sales_consents").upsert({
+        tenant_id: consent.tenantId, lead_id: consent.leadId, channel: consent.channel, purpose: consent.purpose,
+        status: consent.status, source: consent.source, evidence: consent.evidence, recorded_at: consent.recordedAt,
+      }, { onConflict: "tenant_id,lead_id,channel,purpose" });
+      if (result.error) fail("save consent");
+    },
+    async listConsents(tenantId, leadId) {
+      const result = await client().from("sales_consents").select("*").eq("tenant_id", tenantId).eq("lead_id", leadId);
+      // Without the table (scripts/add-sales-consents.sql) no consent exists, so marketing stays blocked.
+      if (result.error) { if (tableMissing(result.error)) return []; fail("read consents"); }
+      return ((result.data ?? []) as Row[]).map(row => ({
+        tenantId: str(row.tenant_id), leadId: str(row.lead_id), channel: str(row.channel) as ConsentRecord["channel"], purpose: str(row.purpose) as ConsentRecord["purpose"],
+        status: str(row.status) as ConsentRecord["status"], source: str(row.source), evidence: str(row.evidence), recordedAt: str(row.recorded_at),
+      }));
+    },
+    async listHolidays() {
+      const result = await client().from("sales_holidays").select("holiday_date,state,name,created_by,created_at").order("holiday_date").order("state").limit(1000);
+      if (result.error) { if (tableMissing(result.error)) return []; fail("read holidays"); }
+      return ((result.data ?? []) as Row[]).map(row => ({ date: str(row.holiday_date), state: str(row.state), name: str(row.name), createdBy: str(row.created_by), createdAt: str(row.created_at) }));
+    },
+    async listHolidayYears() {
+      const result = await client().from("sales_holiday_years").select("year").order("year").limit(100);
+      if (result.error) { if (tableMissing(result.error)) return []; fail("read holiday years"); }
+      return ((result.data ?? []) as Row[]).map(row => Number(row.year));
+    },
+    async saveHoliday(holiday) {
+      const result = await client().from("sales_holidays").upsert({ holiday_date: holiday.date, state: holiday.state, name: holiday.name, created_by: holiday.createdBy, created_at: holiday.createdAt }, { onConflict: "holiday_date,state" });
+      if (result.error) fail("save holiday");
+    },
+    async deleteHoliday(date, state) {
+      const result = await client().from("sales_holidays").delete().eq("holiday_date", date).eq("state", state);
+      if (result.error) fail("delete holiday");
+    },
+    async setHolidayYear(year, confirmed, actorId, at) {
+      const table = client().from("sales_holiday_years");
+      const result = confirmed ? await table.upsert({ year, confirmed_by: actorId, confirmed_at: at }, { onConflict: "year" }) : await table.delete().eq("year", year);
+      if (result.error) fail("save holiday year");
+    },
     async getSettings() {
       const result = await client().from("sales_agent_settings").select("paused,updated_by,updated_at").eq("product", "trade").maybeSingle();
       if (result.error) fail("read settings");
