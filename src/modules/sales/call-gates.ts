@@ -67,16 +67,18 @@ export function mergeHolidays(base: HolidayCalendar, added: readonly { date: str
 export type GateHold = { code: string; message: string };
 const hold = (code: string, message: string): GateHold => ({ code, message });
 
-export type WindowMode = "pilot" | "standard";
+export type WindowMode = "pilot" | "standard" | "anytime";
 
 /**
  * Pilot: weekdays 09:00-17:00 in the recipient's time zone, never on a national or applicable state holiday, and only
  * in a year whose holiday dates someone has confirmed and for a time zone with a known state. Standard: the legal
- * telemarketing hours in time.ts plus the blocked dates.
+ * telemarketing hours in time.ts plus the blocked dates. Anytime: no hour, day or holiday limit, for testing with your
+ * own numbers.
  */
 export function windowHold(input: { instant: Date; timeZone: string; mode: WindowMode; blockedDates: ReadonlySet<string>; calendar: HolidayCalendar }): GateHold | null {
   const { instant, timeZone, mode, blockedDates, calendar } = input;
   if (!isValidTimeZone(timeZone) || Number.isNaN(instant.getTime())) return hold("TIMEZONE_INVALID", "The contact's time zone or the call time is not valid, so the calling window cannot be checked.");
+  if (mode === "anytime") return null;
   const local = localParts(instant, timeZone);
   const states = statesForZone(timeZone);
   const publicHoliday = calendar.national.has(local.date) || states.some(state => calendar.byState.get(state)?.has(local.date));
@@ -128,7 +130,7 @@ export function dncrHold(input: { evidence: DncrEvidence | null; now: Date; maxA
  * bridge a "dispatch by" time no later than this, so a request that waits too long is refused at the last step.
  */
 export function windowClosesAt(instant: Date, timeZone: string, mode: WindowMode): Date | null {
-  if (!isValidTimeZone(timeZone) || Number.isNaN(instant.getTime())) return null;
+  if (mode === "anytime" || !isValidTimeZone(timeZone) || Number.isNaN(instant.getTime())) return null;
   const local = localParts(instant, timeZone);
   const closeHour = mode === "pilot" ? 17 : local.weekday === 6 ? 17 : 20;
   return zonedLocalToUtc(`${local.date}T${String(closeHour).padStart(2, "0")}:00`, timeZone);
