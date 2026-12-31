@@ -9,8 +9,8 @@ import { createMemoryCallScriptRepository } from "./helpers/memory-call-script-r
 
 const ID = "11111111-1111-4111-8111-111111111111";
 const published = (patch: Partial<PublishedLesson> = {}): PublishedLesson => ({
-  lessonId: ID, version: 1, title: "Busy caller", issue: "Talked too long", lesson: "Offer a callback when the person says they are busy.",
-  sourceRef: "", testResult: { passed: true }, createdBy: "trade-author", approvedBy: "trade-reviewer", publishedAt: "2026-12-30T00:00:00Z", ...patch,
+  lessonId: ID, version: 1, revision: 1, title: "Busy caller", issue: "Talked too long", lesson: "Offer a callback when the person says they are busy.",
+  sourceRef: "", publishedBy: "trade-publisher", publishedAt: "2026-12-30T00:00:00Z", ...patch,
 });
 const REVIEWER = { id: "cc-1", email: "reviewer@example.com" };
 
@@ -38,15 +38,16 @@ test("a lesson with no decision is waiting, and only active lessons are returned
   assert.match(result.instructionVersion ?? "", /^[0-9a-f]{16}$/);
 });
 
-test("another person can approve, with the status they saw", async () => {
+test("a super admin can publish the lesson, with the status they saw", async () => {
   const { service, decisions } = setup();
   await service.decide(ID, 1, "approve", { expectedStatus: "pending" }, REVIEWER);
   assert.deepEqual(decisions, [{ lessonId: ID, version: 1, action: "approve", actor: "reviewer@example.com", note: "", expected: "pending" }]);
 });
 
-test("the writer can not approve, and an unknown writer blocks approval", async () => {
-  await assert.rejects(setup({ email: "Reviewer@Example.com" }).service.decide(ID, 1, "approve", { expectedStatus: "pending" }, REVIEWER), code("TRAINING_SECOND_REVIEWER_REQUIRED"));
-  await assert.rejects(setup({ email: null }).service.decide(ID, 1, "approve", { expectedStatus: "pending" }, REVIEWER), code("TRAINING_AUTHOR_UNKNOWN"));
+test("the lesson creator can publish their own lesson", async () => {
+  const { service, decisions } = setup({ email: "reviewer@example.com" });
+  await service.decide(ID, 1, "approve", { expectedStatus: "pending" }, REVIEWER);
+  assert.equal(decisions.length, 1);
 });
 
 test("prices and offers are refused, a rejection needs a reason, and only published versions can be decided", async () => {
@@ -73,7 +74,7 @@ test("the routes need a signed-in super admin", async () => {
   } finally { await server.close(); }
 });
 
-test("a signed-in super admin's email decides whether they may approve", async () => {
+test("a signed-in super admin can publish their own lesson", async () => {
   const env = setup({ email: "author@example.com" });
   const app = express();
   app.use(express.json());
@@ -89,9 +90,7 @@ test("a signed-in super admin's email decides whether they may approve", async (
     method: "POST", headers: { "Content-Type": "application/json", "x-test-email": email }, body: JSON.stringify({ expectedStatus: "pending" }),
   });
   try {
-    assert.equal((await approve("author@example.com")).status, 403);
-    assert.equal(env.decisions.length, 0);
-    assert.equal((await approve("reviewer@example.com")).status, 200);
+    assert.equal((await approve("author@example.com")).status, 200);
     assert.equal(env.decisions.length, 1);
   } finally { await server.close(); }
 });

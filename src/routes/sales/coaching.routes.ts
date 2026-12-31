@@ -41,7 +41,7 @@ export function createSalesCoachingRouter(options: { service?: SalesCoachingServ
   router.get("/", respond(async (_req, actor) => ({ ...(await service.overview()), viewerId: actor })));
   router.post("/drafts", respond((req, actor) => service.createDraft(req.body, actor)));
   router.put("/drafts/:id", respond((req, actor) => service.saveDraft(String(req.params.id ?? ""), req.body, actor)));
-  router.post("/drafts/:id/test", respond((req, actor, signal) => service.runTests(String(req.params.id ?? ""), req.body, actor, signal)));
+  router.delete("/lessons/:id", respond((req, actor) => service.deleteLesson(String(req.params.id ?? ""), actor)));
   router.post("/drafts/:id/publish", respond((req, actor) => service.publish(String(req.params.id ?? ""), req.body, actor)));
   router.post("/lessons/:lessonId/new-version", respond((req, actor) => service.createVersion(String(req.params.lessonId ?? ""), actor)));
   return router;

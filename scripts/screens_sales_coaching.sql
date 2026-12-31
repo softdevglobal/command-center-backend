@@ -1,4 +1,4 @@
--- G09 Coaching: staff-authored lessons, optional consented excerpts and test results.
+-- G09 Coaching: staff-authored lessons and optional consented excerpts.
 -- Access is through the Trade super-admin coaching API, which uses the service role.
 create table if not exists public.sales_coaching_lessons (
   id uuid primary key default gen_random_uuid(),
@@ -13,7 +13,7 @@ create table if not exists public.sales_coaching_lessons (
   excerpt text check (excerpt is null or char_length(excerpt) between 10 and 10000),
   issue text not null check (char_length(issue) between 5 and 400),
   lesson text not null check (char_length(lesson) between 20 and 1200),
-  test_case jsonb not null,
+  test_case jsonb not null default '{}'::jsonb,
   test_result jsonb,
   tested_revision integer,
   state text not null default 'draft' check (state in ('draft', 'published', 'archived')),
@@ -40,6 +40,7 @@ alter table public.sales_coaching_lessons
   drop constraint if exists sales_coaching_lessons_excerpt_consent_check,
   drop constraint if exists sales_coaching_lessons_issue_draft_length_check,
   drop constraint if exists sales_coaching_lessons_lesson_draft_length_check;
+alter table public.sales_coaching_lessons alter column test_case set default '{}'::jsonb;
 alter table public.sales_coaching_lessons
   add constraint sales_coaching_lessons_title_draft_length_check
     check (char_length(title) between 0 and 120),
