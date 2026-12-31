@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
-import { attemptCapHold, dncrHold, EMPTY_CALENDAR, parseHolidays, statesForZone, windowHold } from "../src/modules/sales/call-gates.js";
+import { attemptCapHold, dncrHold, EMPTY_CALENDAR, parseHolidays, statesForZone, windowClosesAt, windowHold } from "../src/modules/sales/call-gates.js";
 import { salesConfig } from "../src/modules/sales/config.js";
 import { phoneHash } from "../src/modules/sales/phone.js";
 import { zonedLocalToUtc } from "../src/modules/sales/time.js";
@@ -30,6 +30,17 @@ test("the standard window is the wider legal one, so a Saturday morning is allow
   assert.equal(windowHold({ instant, timeZone: "Australia/Sydney", mode: "standard", blockedDates: new Set(), calendar: EMPTY_CALENDAR }), null);
   assert.equal(windowHold({ instant: at("2026-12-07T19:00"), timeZone: "Australia/Sydney", mode: "standard", blockedDates: new Set(), calendar: EMPTY_CALENDAR }), null);
   assert.equal(windowHold({ instant: at("2026-12-07T20:30"), timeZone: "Australia/Sydney", mode: "standard", blockedDates: new Set(), calendar: EMPTY_CALENDAR })?.code, "OUTSIDE_CALLING_WINDOW");
+});
+
+test("the anytime window allows nights, Sundays, holidays and unconfirmed years, with no closing time", () => {
+  for (const local of ["2026-12-06T23:00", "2026-12-25T03:00", "2035-01-01T00:00"]) {
+    const instant = at(local);
+    assert.equal(windowHold({ instant, timeZone: "Australia/Sydney", mode: "anytime", blockedDates: new Set([local.slice(0, 10)]), calendar: EMPTY_CALENDAR }), null);
+    assert.equal(windowClosesAt(instant, "Australia/Sydney", "anytime"), null);
+  }
+  assert.equal(windowHold({ instant: at("2026-12-07T11:00"), timeZone: "Not/AZone", mode: "anytime", blockedDates: new Set(), calendar: EMPTY_CALENDAR })?.code, "TIMEZONE_INVALID");
+  assert.equal(salesConfig({ AI_SALES_CALLING_WINDOW: "anytime" }).windowMode, "anytime");
+  assert.equal(salesConfig({ AI_SALES_CALLING_WINDOW: "always" }).windowMode, "pilot");
 });
 
 test("national and state holidays hold a pilot call, and a state date only holds that state", () => {

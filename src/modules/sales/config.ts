@@ -48,7 +48,7 @@ export type SalesConfig = {
   verifiedRoutes: ReadonlySet<DemoRoute>;
   /**
    * AI_SALES_CALLING_WINDOW: "pilot" (the default: weekdays 09:00-17:00 in the contact's zone, holidays excluded) or
-   * "standard" (the legal hours in time.ts). The pilot holds every call until the holiday dates for that year are
+   * "standard" (the legal hours in time.ts) or "anytime" (no hour, day or holiday limit; testing only). The pilot holds every call until the holiday dates for that year are
    * confirmed: AI_SALES_HOLIDAYS ("2026-12-25" national, "VIC:2026-11-03" for one state) and AI_SALES_HOLIDAY_YEARS.
    */
   windowMode: WindowMode;
@@ -170,7 +170,7 @@ export function salesConfig(env: Env = process.env): SalesConfig {
     reminderEmails: env.AI_SALES_REMINDER_EMAIL_ENABLED === "true"
       ? [...new Set(list(env.AI_SALES_REMINDER_EMAILS).map(address => address.toLowerCase()).filter(address => EMAIL.test(address)))].slice(0, 10)
       : [],
-    windowMode: env.AI_SALES_CALLING_WINDOW === "standard" ? "standard" : "pilot",
+    windowMode: env.AI_SALES_CALLING_WINDOW === "standard" || env.AI_SALES_CALLING_WINDOW === "anytime" ? env.AI_SALES_CALLING_WINDOW : "pilot",
     holidays: parseHolidays(env.AI_SALES_HOLIDAYS, env.AI_SALES_HOLIDAY_YEARS),
     maxCallsPerLead: positiveInt(env.AI_SALES_MAX_CALLS_PER_LEAD, 3, 20),
     capWindowDays: positiveInt(env.AI_SALES_CAP_WINDOW_DAYS, 7, 90),
