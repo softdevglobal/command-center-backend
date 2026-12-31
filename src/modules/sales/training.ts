@@ -1,5 +1,5 @@
 /**
- * G11 Training Centre: approve, reject and retire published coaching lessons (G09) for Tinara.
+ * G11 Training Centre: publish, reject and retire published coaching lessons (G09) as Tinara instructions.
  * Calls get active lessons only while SALES_CALL_SCRIPTS_ENABLED and SALES_COACHING_LESSONS_ENABLED are both true.
  */
 import { createHash } from "node:crypto";
@@ -29,12 +29,12 @@ export const lessonsReachCalls = (env: NodeJS.ProcessEnv = process.env) =>
 export type TrainingAction = "approve" | "reject" | "retire";
 export type RolloutStatus = "pending" | "active" | "rejected" | "retired";
 export type PublishedLesson = {
-  lessonId: string; version: number; title: string; issue: string; lesson: string; sourceRef: string;
-  testResult: unknown; createdBy: string; approvedBy: string | null; publishedAt: string | null;
+  lessonId: string; version: number; revision: number; title: string; issue: string; lesson: string; sourceRef: string;
+  publishedBy: string | null; publishedAt: string | null;
 };
 export type Rollout = {
-  lessonId: string; version: number; status: Exclude<RolloutStatus, "pending">;
-  reviewedBy: string; reviewedAt: string; reviewNote: string; activatedAt: string | null;
+  lessonId: string; version: number; status: RolloutStatus;
+  reviewedBy: string | null; reviewedAt: string | null; reviewNote: string; activatedAt: string | null;
 };
 export type Decision = { lessonId: string; version: number; action: TrainingAction; actor: string; note: string; expected: RolloutStatus };
 export type TrainingRepository = {
@@ -48,7 +48,7 @@ type TrainingOptions = {
   appliedToCalls?: () => boolean;
   repository?: TrainingRepository;
   tenantId?: () => string | null;
-  /** The email of a Trade user. Coaching stores Trade user IDs; the reviewer signs in to Command Center. */
+  /** The email of a Trade user. Coaching stores Trade user IDs. */
   tradeEmail?: (uid: string) => Promise<string | null>;
 };
 
@@ -63,8 +63,7 @@ const storageError = () => new SalesError(503, "TRAINING_STORAGE_UNAVAILABLE",
 const DATABASE_ERRORS: Record<string, [number, string]> = {
   TRAINING_LESSON_NOT_PUBLISHED: [404, "That published lesson version was not found."],
   TRAINING_STALE: [409, "This lesson changed since you opened it. Refresh and try again."],
-  TRAINING_TEST_REQUIRED: [409, "This version has no passing test for its current text. Create a new version in Coaching."],
-  TRAINING_LIMIT: [409, "Too much lesson text is active. Retire a lesson before approving this one."],
+  TRAINING_LIMIT: [409, "Too much lesson text is active. Retire a lesson before publishing this one."],
 };
 
 function supabaseRepository(): TrainingRepository {
@@ -77,21 +76,22 @@ function supabaseRepository(): TrainingRepository {
     async published(tenantId) {
       // The excerpt is never selected: no caller text reaches the Training Centre.
       const { data, error } = await db().from("sales_coaching_lessons")
-        .select("lesson_id,version,title,issue,lesson,source_ref,test_result,created_by,approved_by,published_at")
+        .select("lesson_id,version,revision,title,issue,lesson,source_ref,approved_by,published_at")
         .eq("tenant_id", tenantId).eq("state", "published").order("published_at", { ascending: false }).limit(500);
       if (error) throw storageError();
       return (data ?? []).map((row) => ({
-        lessonId: row.lesson_id, version: Number(row.version), title: row.title, issue: row.issue, lesson: row.lesson,
-        sourceRef: row.source_ref, testResult: row.test_result, createdBy: row.created_by,
-        approvedBy: row.approved_by ?? null, publishedAt: row.published_at ?? null,
+        lessonId: row.lesson_id, version: Number(row.version), revision: Number(row.revision), title: row.title, issue: row.issue, lesson: row.lesson,
+        sourceRef: row.source_ref,
+        publishedBy: row.approved_by ?? null, publishedAt: row.published_at ?? null,
       }));
     },
     async rollouts(tenantId) {
-      const { data, error } = await db().from("sales_coaching_rollouts").select("*").eq("tenant_id", tenantId).limit(1000);
+      const { data, error } = await db().from("sales_coaching_rollouts")
+        .select("lesson_id,version,status,reviewed_by,reviewed_at,review_note,activated_at").eq("tenant_id", tenantId).limit(1000);
       if (error) throw storageError();
       return (data ?? []).map((row) => ({
-        lessonId: row.lesson_id, version: Number(row.version), status: row.status, reviewedBy: row.reviewed_by,
-        reviewedAt: row.reviewed_at, reviewNote: row.review_note, activatedAt: row.activated_at ?? null,
+        lessonId: row.lesson_id, version: Number(row.version), status: row.status, reviewedBy: row.reviewed_by ?? null,
+        reviewedAt: row.reviewed_at ?? null, reviewNote: row.review_note ?? "", activatedAt: row.activated_at ?? null,
       }));
     },
     async decide(tenantId, decision) {
@@ -128,23 +128,16 @@ export function createSalesTrainingService(options: TrainingOptions = {}) {
     const [published, rollouts] = await Promise.all([repository.published(scope), repository.rollouts(scope)]);
     const byKey = new Map(rollouts.map((row) => [`${row.lessonId}:${row.version}`, row]));
     // Show people as emails, not user IDs.
-    const uids = [...new Set(published.flatMap((lesson) => lesson.approvedBy ? [lesson.approvedBy] : []))];
+    const uids = [...new Set(published.flatMap((lesson) => lesson.publishedBy ? [lesson.publishedBy] : []))];
     const emails = new Map(await Promise.all(uids.map(async (uid) => [uid, await tradeEmail(uid)] as const)));
     return published.map((lesson) => {
       const rollout = byKey.get(`${lesson.lessonId}:${lesson.version}`);
       return {
         ...lesson, status: (rollout?.status ?? "pending") as RolloutStatus,
-        coachingApprover: (lesson.approvedBy && emails.get(lesson.approvedBy)) || null,
+        publishedBy: (lesson.publishedBy && emails.get(lesson.publishedBy)) || null,
         reviewedBy: rollout?.reviewedBy ?? null, reviewedAt: rollout?.reviewedAt ?? null, reviewNote: rollout?.reviewNote ?? "", activatedAt: rollout?.activatedAt ?? null,
       };
     });
-  }
-  /** The person who wrote a lesson may not approve it for Tinara. Fails closed when the writer can not be identified. */
-  async function requireOtherPerson(authorUid: string, reviewer: Reviewer): Promise<void> {
-    const authorEmail = (await tradeEmail(authorUid))?.trim().toLowerCase();
-    const reviewerEmail = reviewer.email.trim().toLowerCase();
-    if (!authorEmail || !reviewerEmail) throw new SalesError(403, "TRAINING_AUTHOR_UNKNOWN", "Could not check who wrote this lesson, so it can not be approved.");
-    if (authorEmail === reviewerEmail) throw new SalesError(403, "TRAINING_SECOND_REVIEWER_REQUIRED", "You wrote this lesson. Another super admin must approve it.");
   }
   return {
     async lessons() {
@@ -168,7 +161,6 @@ export function createSalesTrainingService(options: TrainingOptions = {}) {
       const lesson = (await repository.published(scope)).find((item) => item.lessonId === lessonId && item.version === version);
       if (!lesson) throw new SalesError(404, "TRAINING_LESSON_NOT_PUBLISHED", "That published lesson version was not found.");
       if (action === "approve") {
-        await requireOtherPerson(lesson.createdBy, reviewer);
         const problem = lessonProblem(lesson.lesson);
         if (problem) throw new SalesError(400, "TRAINING_LESSON_WORDING", problem);
       }
