@@ -36,6 +36,10 @@ export function createSalesTrainingRouter(options: { service?: SalesTrainingServ
   router.post("/lessons/:lessonId/versions/:version/approve", decide("approve"));
   router.post("/lessons/:lessonId/versions/:version/reject", decide("reject"));
   router.post("/lessons/:lessonId/versions/:version/retire", decide("retire"));
+  router.delete("/lessons/:lessonId/versions/:version", handle((req, res) => service.remove(
+    String(req.params.lessonId ?? ""), Number(req.params.version),
+    { id: actorId(res) as string, email: String(res.locals.superAdminAuth?.user?.email ?? "") },
+  )));
   return router;
 }
 

@@ -16,16 +16,18 @@ const REVIEWER = { id: "cc-1", email: "reviewer@example.com" };
 
 function setup(options: { lessons?: PublishedLesson[]; rollouts?: Rollout[]; email?: string | null } = {}) {
   const decisions: Decision[] = [];
+  const removed: string[] = [];
   const service = createSalesTrainingService({
     repository: {
       published: async () => options.lessons ?? [published()],
       rollouts: async () => options.rollouts ?? [],
       decide: async (_tenant, decision) => { decisions.push(decision); },
+      remove: async (_tenant, lessonId, version, actor) => { removed.push(`${lessonId}:${version}:${actor}`); },
     },
     tenantId: () => "tenant-a",
     tradeEmail: async () => (options.email === undefined ? "author@example.com" : options.email),
   });
-  return { service, decisions };
+  return { service, decisions, removed };
 }
 const code = (expected: string) => (error: unknown) => (error as { code?: string }).code === expected;
 
@@ -58,6 +60,19 @@ test("prices and offers are refused, a rejection needs a reason, and only publis
   }
   await assert.rejects(setup().service.decide(ID, 1, "reject", { expectedStatus: "pending" }, REVIEWER), code("TRAINING_REASON_REQUIRED"));
   await assert.rejects(setup().service.decide(ID, 2, "approve", { expectedStatus: "pending" }, REVIEWER), code("TRAINING_LESSON_NOT_PUBLISHED"));
+});
+
+test("only a rejected lesson can be deleted", async () => {
+  const rollout = (status: Rollout["status"]): Rollout => ({ lessonId: ID, version: 1, status, reviewedBy: "r", reviewedAt: "", reviewNote: "", activatedAt: "" });
+  const rejected = setup({ rollouts: [rollout("rejected")] });
+  await rejected.service.remove(ID, 1, REVIEWER);
+  assert.deepEqual(rejected.removed, [`${ID}:1:reviewer@example.com`]);
+  for (const rollouts of [[], [rollout("active")], [rollout("retired")]]) {
+    const env = setup({ rollouts });
+    await assert.rejects(env.service.remove(ID, 1, REVIEWER), code("TRAINING_STALE"));
+    assert.equal(env.removed.length, 0);
+  }
+  await assert.rejects(rejected.service.remove(ID, 2, REVIEWER), code("TRAINING_LESSON_NOT_PUBLISHED"));
 });
 
 test("the routes need a signed-in super admin", async () => {
@@ -103,6 +118,7 @@ function callSetup(options: { enabled?: boolean; broken?: boolean; lessons?: Pub
       published: async () => options.lessons ?? [published()],
       rollouts: async () => { if (options.broken) throw new Error("no table"); return rollouts; },
       decide: async () => {},
+      remove: async () => {},
     },
   });
   const scripts = createCallScriptsService({

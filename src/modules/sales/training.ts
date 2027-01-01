@@ -1,5 +1,5 @@
 /**
- * G11 Training Centre: publish, reject and retire published coaching lessons (G09) as Tinara instructions.
+ * G11 Training Centre: publish, reject, retire and delete published coaching lessons (G09) as Tinara instructions.
  * Calls get active lessons only while SALES_CALL_SCRIPTS_ENABLED and SALES_COACHING_LESSONS_ENABLED are both true.
  */
 import { createHash } from "node:crypto";
@@ -41,6 +41,8 @@ export type TrainingRepository = {
   published(tenantId: string): Promise<PublishedLesson[]>;
   rollouts(tenantId: string): Promise<Rollout[]>;
   decide(tenantId: string, decision: Decision): Promise<void>;
+  /** Permanently removes one lesson version, from Coaching too. The event history is kept. */
+  remove(tenantId: string, lessonId: string, version: number, actor: string): Promise<void>;
 };
 export type Reviewer = { id: string; email: string };
 type TrainingOptions = {
@@ -105,6 +107,16 @@ function supabaseRepository(): TrainingRepository {
       const [status, message] = DATABASE_ERRORS[code]!;
       throw new SalesError(status, code, message);
     },
+    async remove(tenantId, lessonId, version, actor) {
+      const { data, error } = await db().from("sales_coaching_lessons").select("id")
+        .eq("tenant_id", tenantId).eq("lesson_id", lessonId).eq("version", version).maybeSingle();
+      if (error) throw storageError();
+      const gone = new SalesError(404, "TRAINING_LESSON_NOT_PUBLISHED", "That published lesson version was not found.");
+      if (!data) throw gone;
+      const result = await db().rpc("delete_sales_coaching_lesson", { p_tenant: tenantId, p_id: data.id, p_actor: actor });
+      if (result.error?.message?.includes("COACHING_LESSON_NOT_FOUND")) throw gone;
+      if (result.error) throw storageError();
+    },
   };
 }
 
@@ -165,6 +177,18 @@ export function createSalesTrainingService(options: TrainingOptions = {}) {
         if (problem) throw new SalesError(400, "TRAINING_LESSON_WORDING", problem);
       }
       await repository.decide(scope, { lessonId, version, action, actor: reviewer.email || reviewer.id, note, expected: expectedStatus });
+      return { lessons: await lessonsWithStatus(scope), appliedToCalls: appliedToCalls() };
+    },
+    /** Only a rejected version can be deleted. A rejected version is never approved again, so it can not become active meanwhile. */
+    async remove(lessonId: string, version: number, reviewer: Reviewer) {
+      if (!z.string().uuid().safeParse(lessonId).success || !Number.isInteger(version) || version < 1) {
+        throw new SalesError(400, "TRAINING_INVALID_INPUT", "Refresh the list and try again.");
+      }
+      const scope = tenant();
+      const lesson = (await lessonsWithStatus(scope)).find((item) => item.lessonId === lessonId && item.version === version);
+      if (!lesson) throw new SalesError(404, "TRAINING_LESSON_NOT_PUBLISHED", "That published lesson version was not found.");
+      if (lesson.status !== "rejected") throw new SalesError(409, "TRAINING_STALE", "Only a rejected lesson can be deleted. Refresh and try again.");
+      await repository.remove(scope, lessonId, version, reviewer.email || reviewer.id);
       return { lessons: await lessonsWithStatus(scope), appliedToCalls: appliedToCalls() };
     },
   };
