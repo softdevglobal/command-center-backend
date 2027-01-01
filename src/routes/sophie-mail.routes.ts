@@ -5,7 +5,7 @@ import { getSuperAdminRoleForInsert } from "../config/supabase-app-role.js";
 import { requireSuperAdminOrSetup } from "../middleware/super-admin-or-setup.middleware.js";
 import { createSupabaseClient, getSupabaseProjectUrl, getSupabaseServiceRoleKey } from "../db/supabase/supabase.client.js";
 import { findSophieInboxMessage, getSophieMessageContent, listSophieInbox, replyToSophieMessage } from "../services/zoho-mail.service.js";
-import { businessKnowledgeSchema, listBusinessKnowledge, saveBusinessKnowledge } from "../services/ai/sophie-business-knowledge.service.js";
+import { businessKnowledgeSchema, deleteBusinessKnowledge, listBusinessKnowledge, saveBusinessKnowledge } from "../services/ai/sophie-business-knowledge.service.js";
 import { indexKnowledgeEntry } from "../modules/super-rag/ingest.js";
 import { createSupabaseHistoryStore, findSimilarEntries, snapshotBeforeEdit } from "../modules/super-rag/admin.js";
 import { createSupabasePlanFactsStore, planFactSchema } from "../modules/super-rag/facts.js";
@@ -89,6 +89,15 @@ router.put("/knowledge/:id", async (req, res) => {
   try { saved = await saveBusinessKnowledge(id.data, parsed.data, actorId(res)!); }
   catch { res.status(503).json({ error: "Could not save business information." }); return; }
   res.json({ data: saved, ...(kept ? {} : { historyWarning: "The previous version could not be kept for rollback." }), ...(await superRagIndexWarning(saved.id)), ...(await similarWarning(saved)) });
+});
+
+router.delete("/knowledge/:id", async (req, res) => {
+  const id = z.string().uuid().safeParse(req.params.id);
+  if (!id.success) { res.status(400).json({ error: "Invalid id." }); return; }
+  try {
+    if (!(await deleteBusinessKnowledge(id.data))) { res.status(404).json({ error: "That entry was already deleted. Refresh the list." }); return; }
+    res.json({ data: { removed: true } });
+  } catch { res.status(503).json({ error: "Could not delete business information." }); }
 });
 
 router.get("/knowledge/:id/versions", async (req, res) => {

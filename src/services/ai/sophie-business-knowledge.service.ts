@@ -69,6 +69,13 @@ export async function saveBusinessKnowledge(id: string, input: BusinessKnowledge
   return result.data;
 }
 
+/** Also removes the entry's search passages and version history (both cascade). False when there was no such entry. */
+export async function deleteBusinessKnowledge(id: string): Promise<boolean> {
+  const { count, error } = await database().from("sophie_business_knowledge").delete({ count: "exact" }).eq("id", id);
+  if (error) throw new Error("Could not delete business information.");
+  return Boolean(count);
+}
+
 export async function searchBusinessKnowledge(raw: unknown) {
   const input = knowledgeSearchSchema.parse(raw);
   if (input.scope === "business" && businessNameKey(input.businessName).length < 3) {
